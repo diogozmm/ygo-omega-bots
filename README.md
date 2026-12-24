@@ -1,167 +1,121 @@
-# Bots de duelo para YGO Omega
+# YGO Omega Duel Bots
 
-Jogue contra bots personalizados em salas locais do YGO Omega. Abra o painel no navegador, selecione um deck e conecte o bot à vaga **AI_Custom** da sala. Os decks padrão já vêm com o projeto.
+[Português (Brasil)](README.pt-BR.md)
 
-- [Instalar pela release](#instalar-pela-release)
-- [Requisitos para compilar](#requisitos-para-compilar)
-- [Rodar a partir do código](#rodar-a-partir-do-código)
-- [Começar um duelo](#começar-um-duelo)
-- [Gerenciador de decklists](#gerenciador-de-decklists)
-- [Solução de problemas](#solução-de-problemas)
+Play against custom bots in local YGO Omega rooms. Pick a deck in the browser dashboard and connect the bot to an **AI_Custom** slot. The project includes ready-to-play decklists.
 
-## Instalar pela release
+- [Install from a release](#install-from-a-release)
+- [Start a duel](#start-a-duel)
+- [Request a new bot](#request-a-new-bot)
+- [Manage decklists](#manage-decklists)
+- [Run from source](#run-from-source)
+- [Troubleshooting](#troubleshooting)
 
-Instale e atualize o [YGO Omega desktop](https://github.com/duelists-unite/omega-releases/releases/latest). Depois, abra as [releases dos bots](https://github.com/diogozmm/ygo-omega-bots/releases/latest) e baixe o ZIP da sua plataforma na seção **Assets**. Cada pacote inclui o runtime do .NET 10. Para jogar, você só precisa do Omega, do ZIP dos bots e de um navegador.
+## Install from a release
 
-| Sistema | ZIP |
+Install and update the desktop version of YGO Omega. Run the game once to finish its initial update. Then download the ZIP for your platform from **Assets** on the latest bot release. Each ZIP includes the .NET 10 runtime, so you can run it with the game and a web browser. [YGO Omega downloads](https://github.com/duelists-unite/omega-releases/releases/latest) · [Latest bot release](https://github.com/diogozmm/ygo-omega-bots/releases/latest)
+
+| Platform | ZIP |
 | --- | --- |
-| Windows 64 bits (Intel ou AMD) | `ygo-omega-bots-win-x64.zip` |
-| macOS com Apple Silicon (chips M) | `ygo-omega-bots-osx-arm64.zip` |
-| macOS com processador Intel | `ygo-omega-bots-osx-x64.zip` |
-| Linux 64 bits (Intel ou AMD, distribuição com glibc) | `ygo-omega-bots-linux-x64.zip` |
+| Windows x64 (Intel or AMD) | `ygo-omega-bots-win-x64.zip` |
+| macOS Apple Silicon (M-series) | `ygo-omega-bots-osx-arm64.zip` |
+| macOS Intel | `ygo-omega-bots-osx-x64.zip` |
+| Linux x64 (Intel or AMD, glibc distribution) | `ygo-omega-bots-linux-x64.zip` |
 
-No Windows, confirme a arquitetura em **Configurações → Sistema → Sobre**. No Mac, veja **Sobre Este Mac**. No Linux, `uname -m` deve mostrar `x86_64`. As bibliotecas de sistema do .NET e os requisitos gráficos do Omega continuam valendo. [Requisitos do .NET no Linux](https://learn.microsoft.com/dotnet/core/install/linux) · [Instalação do Omega](https://www.duelistsunite.org/wiki/omega-install-guide)
+Check **Settings → System → About** on Windows or **About This Mac** on macOS to identify your architecture. On Linux, `uname -m` should show `x86_64`. Linux also requires the .NET system libraries for your distribution and the graphics drivers required by YGO Omega. [Linux .NET requirements](https://learn.microsoft.com/dotnet/core/install/linux) · [YGO Omega installation guide](https://www.duelistsunite.org/wiki/omega-install-guide)
 
-1. Extraia o ZIP inteiro. Abra um terminal na pasta extraída, ao lado de `wwwroot` e do executável.
-2. No Windows, rode no PowerShell:
+1. Extract the entire ZIP. Open a terminal in the extracted folder that contains the executable and `wwwroot`.
+2. On **Windows**, run this in PowerShell.
 
    ```powershell
    .\BotTest.exe --urls http://localhost:58966
    ```
 
-   No macOS ou Linux, rode no Terminal:
+   On **macOS or Linux**, run this in Terminal.
 
    ```sh
    chmod +x ./BotTest
    ./BotTest --urls http://localhost:58966
    ```
 
-3. Quando o terminal mostrar `Now listening on: http://localhost:58966`, abra o [painel local](http://localhost:58966) e siga [Começar um duelo](#começar-um-duelo). Mantenha o terminal aberto enquanto joga. Pressione **Ctrl+C** para encerrar.
+3. Once the terminal shows `Now listening on: http://localhost:58966`, open the dashboard. Keep the terminal running while you play. Press **Ctrl+C** to shut it down. [Open the local dashboard](http://localhost:58966)
 
-O ZIP do macOS não é notarizado. Se o macOS bloquear a abertura, confirme a origem do ZIP e consulte as [instruções da Apple para abrir um app de desenvolvedor não identificado](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+The macOS ZIP is distributed without Apple notarization. If macOS blocks the executable, verify that you downloaded it from the official project release and follow Apple's instructions. [Apple's guide to opening an app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
 
-## Requisitos para compilar
+## Start a duel
 
-- **YGO Omega desktop** instalado e atualizado. Abra o jogo pelo menos uma vez para concluir a atualização. [Downloads oficiais](https://github.com/duelists-unite/omega-releases/releases/latest)
-- **SDK do .NET 10 LTS** para compilar e rodar a partir do código. O SDK inclui o runtime do ASP.NET Core. [Download do SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
-- **Navegador**, terminal e acesso ao NuGet na primeira compilação. O Git é necessário se você baixar por clonagem. O ZIP do código também funciona.
-- Rode o Omega e o painel no **mesmo computador**. O painel atende em `http://localhost:58966` e o wrapper usa a API do jogo em `http://127.0.0.1:19999`. Os comandos mantêm o painel acessível somente no próprio computador.
+1. Choose a format and deck in the dashboard, then click **Save Selection**.
+2. Create a local room in YGO Omega with rules that match the deck. Use the appropriate Genesys rules for Genesys variants.
+3. On the **Room Screen**, select **AI_Custom**, then click **Add Bot**. The bot may appear as **KurAI**. Click **Ready up** in Omega.
+4. Return to the dashboard and click **Start Duel**. The status changes to **Dueling** when the bot connects. Play the duel in Omega.
+5. After the duel, the dashboard shows **Finished**. Click **Request Rematch**, or return to **Room Screen**, add the bot again, and repeat.
 
-| Sistema | O que instalar |
+Run the game and dashboard on the same computer. The dashboard listens on `localhost:58966` by default and the wrapper connects to the game's local API on `127.0.0.1:19999`.
+
+### Included decks
+
+| Dashboard format | Decks |
 | --- | --- |
-| Windows | YGO Omega para Windows e SDK .NET 10 para a arquitetura do computador. Use o PowerShell. [Instalação do .NET no Windows](https://learn.microsoft.com/dotnet/core/install/windows) |
-| macOS | YGO Omega para macOS e SDK .NET 10 Arm64 para Apple Silicon ou x64 para Intel. Use o Terminal. [Instalação do .NET no macOS](https://learn.microsoft.com/dotnet/core/install/macos) |
-| Linux | YGO Omega desktop para Linux x64, SDK .NET 10 e as dependências da sua distribuição, como as bibliotecas de sistema do .NET e os drivers gráficos exigidos pelo jogo. Use um terminal da própria sessão Linux. [Instalação do .NET no Linux](https://learn.microsoft.com/dotnet/core/install/linux) · [Instalação do Omega](https://www.duelistsunite.org/wiki/omega-install-guide) |
+| Master Duel | Angelechy, Angelechy Genesys, Blitzclique, Blitzclique Genesys, Power Patron, Ars Magna Elfnote, Dark Magician Girls Genesys, Dark Magician, Blue-Eyes, Swordsoul, and Hand Traps |
+| Speed Duel | Super Duck, Machine Angel Ascension, and Amazoness |
+| Rush Duel | Sevens Road and Custom Rush Deck |
 
-O procedimento abaixo é para Windows, macOS e Linux desktop. Android e iOS ficam fora deste guia.
+Card effect coverage varies by deck. [Dashboard deck catalog](BotTest/Web/DeckCatalog.cs)
 
-## Rodar a partir do código
+## Request a new bot
 
-Na página do repositório no GitHub, escolha **Code → Download ZIP** e extraia o arquivo. Se preferir Git, copie a URL HTTPS no mesmo menu e passe-a ao comando `git clone`. Abra o terminal na pasta que contém `OmegaBotWrapper.sln` e `BotTest/`.
+I accept requests for new bots. Open a GitHub issue with the deck or archetype you want to play against and the format you play. If you have a decklist, include a YDKE code, an Omega code, or a link. You can also mention any combos or interactions you'd like the bot to handle. [Request a new bot](https://github.com/diogozmm/ygo-omega-bots/issues/new?template=bot-request.md)
 
-Rode `dotnet --list-sdks` e `dotnet --list-runtimes`. Com o SDK 10 instalado, a saída deve incluir um SDK `10.0.x` e os runtimes `Microsoft.AspNetCore.App 10.0.x` e `Microsoft.NETCore.App 10.0.x`.
+## Manage decklists
 
-### Windows (PowerShell)
+1. Select a bot and open **Gerenciar decklists** (Manage decklists).
+2. Edit the Main, Extra, or Side Deck, or paste a deck code under **Importar / exportar** (Import / export).
+3. Name the list and click **Salvar versão** (Save version), then **Usar no próximo duelo** (Use in the next duel).
+4. To restore the default list, select **Original do bot** (Bot original) and activate it. Changes apply when the next duel or rematch starts.
 
-```powershell
-dotnet run --project BotTest/BotTest.csproj --no-launch-profile -- --urls http://localhost:58966
+For Genesys lists, **Pontos** (Points) calculates the total across all three deck sections against a 100-point limit. **Atualizar pela Konami** (Refresh from Konami) fetches the official list. Click a card's per-copy points to set a local override and **Restaurar** (Restore) to remove it. Asterisks mark overrides shared across Genesys decks. The dashboard keeps the last successful points table if an update fails. YGO Omega enforces the room's banlist and rules. [Konami Genesys list](https://www.yugioh-card.com/en/genesys/)
+
+The coverage check compares the list with the card IDs declared by the bot, including alternate artwork. Custom decks still use the selected bot's existing rules. For Rush Duel, use Omega card IDs and prefer YDKE to keep the Extra Deck separate.
+
+Deck versions and point overrides are stored in `OmegaBot/Decklists` under the current user's local application data directory. Set the `DeckLibraryPath` environment variable to use another folder.
+
+## Run from source
+
+Install the **.NET 10 SDK** for your platform. The SDK includes ASP.NET Core. The first build needs NuGet access. Download and extract the source using **Code → Download ZIP**, or clone the repository. [SDK download](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
+
+```sh
+git clone https://github.com/diogozmm/ygo-omega-bots.git
+cd ygo-omega-bots
 ```
 
-### macOS e Linux (Terminal)
+From the folder containing `OmegaBotWrapper.sln`, run the following in PowerShell on Windows or Terminal on macOS and Linux.
 
 ```sh
 dotnet run --project BotTest/BotTest.csproj --no-launch-profile -- --urls http://localhost:58966
 ```
 
-Quando aparecer `Now listening on: http://localhost:58966`, abra o [painel local](http://localhost:58966). Mantenha o terminal aberto durante o duelo. Para encerrar o painel, pressione **Ctrl+C** no terminal.
+Wait for the listening message, then open the dashboard. [Open the local dashboard](http://localhost:58966)
 
-## Começar um duelo
+## Troubleshooting
 
-1. No painel, escolha o formato e o deck. Clique em **Save Selection**.
-2. No YGO Omega, crie uma sala local com regras compatíveis com o deck. Para variantes Genesys, use as regras Genesys correspondentes.
-3. Na tela da sala (**Room Screen**), selecione **AI_Custom** na lista de bots e clique em **Add Bot**. A vaga pode aparecer como **KurAI**. Clique em **Ready up** no Omega.
-4. Volte ao painel e clique em **Start Duel**. A conexão bem-sucedida aparece como **Dueling** no painel. Jogue a partida no Omega.
-5. Após o duelo, o painel mostra **Finished**. Use **Request Rematch** ou volte para **Room Screen**, adicione o bot novamente e repita o processo.
-
-O guia da comunidade usa outra versão do painel. Os nomes dos botões deste README correspondem a este projeto. [Guia de bots personalizados da Duelists Unite](https://forum.duelistsunite.org/t/guide-to-creating-new-bots-for-ygo-omega/22573)
-
-### Decks incluídos
-
-| Formato no painel | Decks |
+| Symptom | What to check |
 | --- | --- |
-| Master Duel | Angelechy, Angelechy Genesys, Blitzclique, Blitzclique Genesys, Power Patron, Ars Magna Elfnote, Dark Magician Girls Genesys, Dark Magician, Blue-Eyes, Swordsoul e Hand Traps |
-| Speed Duel | Super Duck, Machine Angel Ascension e Amazoness |
-| Rush Duel | Sevens Road e Custom Rush Deck |
+| `dotnet` is missing or reports `No SDKs were found` | For source builds, install the .NET 10 SDK for your architecture, reopen your terminal, and run `dotnet --list-sdks`. For a release ZIP, use the bundled executable. |
+| Source build fails to restore packages | Check your NuGet connection and run `dotnet restore BotTest/BotTest.csproj` from the repository root. |
+| The browser cannot open the dashboard | Check that the terminal is still running and use the HTTP address it prints. If port 58966 is in use, change the port in `--urls` and open the matching address. The game API still uses port 19999. |
+| **Connection failed** or **No bot slot is available** | Add a fresh **AI_Custom** slot in a local room. Click **Ready up** before using **Start Duel**. If the game exposes an API port setting, check that it is set to 19999. |
+| Omega rejects the deck | Check the room format, banlist, and rules against the active decklist. If you edited the list, try **Original do bot**. |
+| The bot makes an unexpected play | Check **Recent Events** in the dashboard. When reporting an issue, include your OS, Omega version, deck variant, and the game state. |
 
-A cobertura de efeitos varia por deck. O catálogo do painel é definido em [DeckCatalog.cs](BotTest/Web/DeckCatalog.cs).
+## Development
 
-## Gerenciador de decklists
+- `BotTest/` contains the dashboard, decklists, and bot logic.
+- `OmegaBotWrapper/` connects to the local Omega API and validates bot responses.
+- `Tests/` contains offline regression scenarios. Run one with `dotnet run --project Tests/BlitzcliqueScenarios`.
+- `Tools/duel_stats.py` summarizes duel logs and replays with Python 3.10 or later.
 
-No [painel local](http://localhost:58966), escolha o bot e abra **Gerenciar decklists**.
-Edite Main, Extra e Side ou cole um código em **Importar / exportar**. Dê um nome à lista,
-clique em **Salvar versão** e depois em **Usar no próximo duelo**. Para voltar atrás, selecione
-uma versão anterior ou **Original do bot** e ative-a. A versão usada em um duelo fica definida
-no momento da partida ou revanche. Uma edição posterior não altera essa partida.
+See the development notes and the Portuguese README for detailed planner behavior and diagnostics. [Development notes](CLAUDE.md) · [Planner and test details](README.pt-BR.md#planejamento-e-verificação-dos-cinco-bots-avançados)
 
-A aba **Pontos** consulta a [lista Genesys da Konami](https://www.yugioh-card.com/en/genesys/)
-ao clicar em **Atualizar pela Konami**. O cálculo usa as três seções e o teto de 100.
-Clique nos pontos por cópia para ajustar divergências do Omega. O asterisco marca valores locais,
-compartilhados pelos decks Genesys. **Restaurar** remove o ajuste. O painel mantém a última tabela
-válida se não conseguir atualizar. A banlist e demais regras da sala continuam sob controle do Omega.
+## Credits
 
-O aviso de cobertura compara as cartas com os identificadores declarados pelo bot, incluindo artes
-alternativas. A presença do identificador não garante suporte a todos os efeitos. Incluir uma carta
-não cria novas regras de IA. O catálogo usa nomes em inglês e códigos do
-[YGOPRODeck](https://ygoprodeck.com/api-guide/) e referências de artes do
-[BabelCDB](https://github.com/ProjectIgnis/BabelCDB). Para Rush, use IDs do Omega e prefira YDKE
-para preservar a separação do Extra. O código Omega junta Main e Extra.
-
-Versões e ajustes ficam em `OmegaBot/Decklists` sob o diretório local de dados do usuário
-(`Environment.SpecialFolder.LocalApplicationData`). A variável de ambiente `DeckLibraryPath`
-permite escolher outra pasta. As listas incluídas com o projeto ficam intactas.
-
-## Solução de problemas
-
-| Sintoma | O que conferir |
-| --- | --- |
-| `dotnet` não foi encontrado ou aparece `No SDKs were found` | Instale o **SDK** da arquitetura correta e abra um terminal novo. Confirme com `dotnet --list-sdks`. |
-| A execução a partir do código pede `Microsoft.AspNetCore.App 10.0` ou `Microsoft.NETCore.App 10.0` | Confira os runtimes com `dotnet --list-runtimes` e instale o SDK 10 da arquitetura correta, ou use o ZIP autocontido em **Assets**. |
-| Falha ao restaurar pacotes | Confira a conexão com o NuGet e rode `dotnet restore BotTest/BotTest.csproj` na raiz do projeto. |
-| O navegador não abre o painel | Confira no terminal se a aplicação está rodando e use o endereço HTTP exibido. Se houver conflito na porta 58966, troque a porta em `--urls` e abra o endereço correspondente. A porta da API do jogo continua sendo 19999. |
-| **Connection failed** ou **No bot slot is available** | Confirme que existe uma vaga nova de **AI_Custom** na sala local. Clique em **Ready up** antes de **Start Duel**. Confira também a configuração da porta da API no Omega, se disponível. Este wrapper espera 19999. |
-| O Omega rejeitou o deck | Compare o formato, a banlist e as regras da sala com a lista ativa. Se você editou o deck, teste com **Original do bot**. |
-| O bot está conectado, mas faz uma jogada inesperada | Consulte **Recent Events** no painel. Ao relatar o problema, informe o sistema, a versão do Omega, o deck, a variante e descreva o estado do duelo. |
-
-## Desenvolvimento
-
-- `BotTest/` contém o painel, as decklists e a lógica dos bots.
-- `OmegaBotWrapper/` integra com a API local do jogo e valida as respostas.
-- `Tests/` contém os cenários de regressão. Consulte [CLAUDE.md](CLAUDE.md) para o fluxo de desenvolvimento e os casos conhecidos da API.
-
-## Créditos
-
-Este projeto deriva do [DuelBotWrapper da Duelists Unite](https://gitlab.com/duelists-unite/duelbotwrapper). Kunogi criou a API de bots personalizados do Omega. BBeretta criou templates e ações de bots. O projeto também reaproveita ideias de fluxo e de bots do [WindBot](https://github.com/IceYGO/windbot).
-
-## Planejamento e verificação dos cinco bots avançados
-
-Angelechy, Elfnote, Dark Magician Girls e Power Patron simulam uma interrupção e voltam a planejar a partir do estado resultante. A segunda resposta só pode atingir uma ação da nova sequência. Blitzclique compara a ordem das ações disponíveis e recalcula a decisão na próxima consulta do Omega.
-
-O modelo considera até duas categorias distintas entre as cartas ocultas, sem reposição. Se houver mais de duas, considera as duas primeiras categorias distintas de uma compra simulada. A chance inicial de o adversário guardar a resposta é uma hipótese de 35%, com peso de quatro observações. Respostas públicas na primeira oportunidade reduzem essa estimativa. Respostas depois de outras jogadas compatíveis no turno a aumentam. A estimativa é reiniciada a cada duelo. O log `[ROBUST]` mostra a estimativa em `hold`, as respostas adiadas em `held` e a recuperação após a primeira interrupção.
-
-Os testes incluem situações reconstruídas de cinco duelos locais. Eles verificam decisões específicas e não exigem o Omega aberto.
-
-```sh
-for projeto in Tests/*Scenarios; do
-  dotnet run --project "$projeto" || exit 1
-done
-python3 -B Tools/test_duel_stats.py
-```
-
-Para consultar os resultados e as decisões registradas, use Python 3.10 ou superior.
-
-```sh
-python3 Tools/duel_stats.py
-python3 Tools/duel_stats.py --json
-```
-
-Use `--logs` e `--replays` para substituir as pastas padrão do macOS. O relatório cruza horários dos logs com os replays Client, aceita até 120 segundos após a última decisão e confere a ordem e o número de turnos. A vitória exige uma mensagem final de resultado. Partidas sem correspondência única ou sem resultado ficam como incertas. Os totais incluem versões anteriores dos bots. O JSON contém as ativações públicas e contagens por categoria de log. Os testes com arquivos originais são opcionais quando os replays não estão instalados.
+This project derives from Duelists Unite's DuelBotWrapper. Kunogi created the Omega custom bot API, BBeretta created bot templates and actions, and WindBot contributed design ideas for bot behavior and control flow. [DuelBotWrapper](https://gitlab.com/duelists-unite/duelbotwrapper) · [WindBot](https://github.com/IceYGO/windbot)
