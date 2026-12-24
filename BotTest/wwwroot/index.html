@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Omega Bot AI Room</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/decklists.css">
+</head>
+<body>
+  <div class="scene scene-left"></div>
+  <div class="scene scene-right"></div>
+  <div class="scene scene-center"></div>
+
+  <main class="shell">
+    <section class="hero hero-layout">
+      <article class="hero-copy">
+        <p class="eyebrow">YGO Omega Bot API</p>
+        <h1>AI Room</h1>
+        <p class="lede">
+          A calmer, more visual bridge between your bot and the arena. Pick the format, spotlight a deck, and launch duels with everything in view.
+        </p>
+
+        <div class="hero-meta">
+          <div class="hero-meta-card">
+            <span>Format</span>
+            <strong id="summaryFormat">-</strong>
+          </div>
+          <div class="hero-meta-card">
+            <span>Deck</span>
+            <strong id="summaryDeck">-</strong>
+          </div>
+          <div class="hero-meta-card">
+            <span>Execution</span>
+            <strong id="summaryBusy">-</strong>
+          </div>
+        </div>
+      </article>
+
+      <article class="hero-stage panel">
+        <div class="hero-stage-backdrop"></div>
+        <div class="hero-stage-copy">
+          <span class="panel-kicker">Live Selection</span>
+          <div class="format-logo-frame">
+            <img id="formatLogo" class="format-logo" alt="Selected format logo">
+          </div>
+          <h2 id="selectedDeckName" class="steel-title">Loading deck...</h2>
+          <p id="statusDetail" class="status-detail">Fetching the current panel state.</p>
+          <div class="status-line">
+            <span id="statusBadge" class="status-badge">Ready</span>
+            <span id="lastUpdated" class="status-meta"></span>
+          </div>
+        </div>
+
+        <div class="hero-stage-art">
+          <div class="hero-card-glow"></div>
+          <img id="heroDeckArt" class="hero-deck-art" alt="Selected deck cover">
+        </div>
+      </article>
+    </section>
+
+    <section class="grid main-grid">
+      <article class="panel panel-selection">
+        <div class="panel-head">
+          <span class="panel-kicker">Setup</span>
+          <h2>Choose Your Duel</h2>
+        </div>
+
+        <div class="field-group">
+          <label for="formatSelect">Format</label>
+          <select id="formatSelect"></select>
+        </div>
+
+        <div class="field-group">
+          <div class="deck-field-heading">
+            <label for="deckSelect">Deck</label>
+            <button type="button" id="editLists" lang="pt-BR" aria-haspopup="dialog" aria-controls="lists">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
+                <path d="m16 5 3 3M9 15l3.5-.5 9-9a2.1 2.1 0 0 0-3-3l-9 9Z"/>
+              </svg>
+              Gerenciar decklists
+            </button>
+          </div>
+          <select id="deckSelect"></select>
+        </div>
+
+        <p id="activeVersion" lang="pt-BR"></p>
+        <div class="actions">
+          <button id="saveSelectionButton" class="button button-secondary">Save Selection</button>
+          <button id="startButton" class="button button-primary">Start Duel</button>
+        </div>
+
+        <div class="actions actions-secondary">
+          <button id="rematchButton" class="button button-secondary">Request Rematch</button>
+          <button id="resetButton" class="button button-ghost">Clear Status</button>
+        </div>
+      </article>
+
+      <article class="panel panel-carousel">
+        <div class="panel-head panel-head-inline">
+          <div>
+            <span class="panel-kicker">Deck Gallery</span>
+            <h2 id="carouselTitle">Deck Showcase</h2>
+          </div>
+
+          <div class="carousel-controls">
+            <button id="carouselPrevButton" class="carousel-button" type="button" aria-label="Show previous decks">‹</button>
+            <button id="carouselNextButton" class="carousel-button" type="button" aria-label="Show next decks">›</button>
+          </div>
+        </div>
+
+        <div id="deckCarousel" class="deck-carousel" aria-label="Deck carousel"></div>
+      </article>
+    </section>
+
+    <section class="grid grid-bottom">
+      <article class="panel panel-log">
+        <div class="panel-head">
+          <span class="panel-kicker">Timeline</span>
+          <h2>Recent Events</h2>
+        </div>
+
+        <div class="actions">
+          <button id="clearLogsButton" class="button button-ghost">Clear Recent Events</button>
+        </div>
+
+        <ul id="logList" class="log-list"></ul>
+      </article>
+    </section>
+  </main>
+
+  <template id="logItemTemplate">
+    <li class="log-item">
+      <span class="log-kind"></span>
+      <span class="log-time"></span>
+      <p class="log-message"></p>
+    </li>
+  </template>
+
+  <div id="cardPreview" class="card-preview" aria-hidden="true">
+    <div class="card-preview-frame">
+      <img id="cardPreviewImage" alt="Card preview">
+    </div>
+  </div>
+
+  <dialog id="lists" aria-labelledby="listTitle" lang="pt-BR">
+    <header>
+      <div><span class="panel-kicker">Gerenciador de decklists</span><h2 id="listTitle">Carregando…</h2></div>
+      <button id="closeLists" aria-label="Fechar editor">×</button>
+    </header>
+    <div id="workspace" hidden>
+      <div class="history">
+        <label>Versões salvas<select id="versions"></select></label>
+        <button id="activate">Usar no próximo duelo</button>
+        <strong id="total"></strong>
+      </div>
+      <div class="coverage">
+        <strong>Cobertura de regras</strong>
+        <div id="ruleCoverage" role="status" aria-live="polite"></div>
+        <small>Percentual de cópias com regra identificada no bot. Uma carta reconhecida pode ter suporte parcial.</small>
+      </div>
+      <div class="columns">
+        <section>
+          <nav id="zones" aria-label="Seções do deck"></nav>
+          <div id="rows"></div>
+        </section>
+        <aside>
+          <nav id="tools" aria-label="Ferramentas">
+            <button data-pane="catalog" aria-pressed="true">Cartas</button>
+            <button data-pane="transfer">Importar / exportar</button>
+            <button data-pane="scoring">Pontos</button>
+          </nav>
+          <div id="catalog">
+            <label>Adicionar à seção aberta<input id="query" type="search" placeholder="Nome em inglês ou código da carta"></label>
+            <div id="results"></div>
+            <details id="warnings"><summary></summary><p></p></details>
+          </div>
+          <div id="transfer" hidden>
+            <label>Código YDKE ou Omega<textarea id="importCode" rows="5" placeholder="ydke://… ou código do Omega"></textarea></label>
+            <button id="importList">Importar para o editor</button>
+            <p>A importação substitui o rascunho. A lista ativa continua a mesma até você escolher uma versão salva.</p>
+            <h3>Exportar rascunho</h3>
+            <button id="ydke">Copiar YDKE</button> <button id="omega">Copiar Omega</button>
+          </div>
+          <div id="scoring" hidden>
+            <h3>Pontuação Genesys</h3><p id="source"></p>
+            <button id="refreshPoints">Atualizar pela Konami</button>
+            <p>O total inclui Main, Extra e Side. Se o Omega usar outro valor, clique nos pontos da carta na lista. Os ajustes locais valem para todos os bots Genesys e continuam após atualizações.</p>
+            <form id="adjust" hidden>
+              <label id="pointName" for="pointCost"></label><input id="pointCost" type="number" min="0" max="100" required>
+              <button>Aplicar ajuste</button>
+            </form>
+            <div id="overrides"></div>
+          </div>
+        </aside>
+      </div>
+      <div id="issues" role="alert"></div>
+      <footer>
+        <label>Nome da nova versão<input id="versionName" maxlength="64" placeholder="Ex. Ajuste de dezembro"></label>
+        <button id="saveList" class="button button-primary">Salvar versão</button>
+      </footer>
+    </div>
+    <div id="listNotice" role="status"></div>
+  </dialog>
+  <script src="/app.js" defer></script>
+  <script src="/decklists.js" defer></script>
+</body>
+</html>
