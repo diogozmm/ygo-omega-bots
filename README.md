@@ -2,16 +2,48 @@
 
 Jogue contra bots personalizados em salas locais do YGO Omega. Abra o painel no navegador, selecione um deck e conecte o bot à vaga **AI_Custom** da sala. Os decks padrão já vêm com o projeto.
 
-- [Requisitos](#requisitos)
+- [Instalar pela release](#instalar-pela-release)
+- [Requisitos para compilar](#requisitos-para-compilar)
 - [Rodar a partir do código](#rodar-a-partir-do-código)
 - [Começar um duelo](#começar-um-duelo)
 - [Gerenciador de decklists](#gerenciador-de-decklists)
 - [Solução de problemas](#solução-de-problemas)
 
-## Requisitos
+## Instalar pela release
+
+Instale e atualize o [YGO Omega desktop](https://github.com/duelists-unite/omega-releases/releases/latest). Depois, abra as [releases dos bots](https://github.com/diogozmm/ygo-omega-bots/releases/latest) e baixe o ZIP da sua plataforma na seção **Assets**. Cada pacote inclui o runtime do .NET 10. Para jogar, você só precisa do Omega, do ZIP dos bots e de um navegador.
+
+| Sistema | ZIP |
+| --- | --- |
+| Windows 64 bits (Intel ou AMD) | `ygo-omega-bots-win-x64.zip` |
+| macOS com Apple Silicon (chips M) | `ygo-omega-bots-osx-arm64.zip` |
+| macOS com processador Intel | `ygo-omega-bots-osx-x64.zip` |
+| Linux 64 bits (Intel ou AMD, distribuição com glibc) | `ygo-omega-bots-linux-x64.zip` |
+
+No Windows, confirme a arquitetura em **Configurações → Sistema → Sobre**. No Mac, veja **Sobre Este Mac**. No Linux, `uname -m` deve mostrar `x86_64`. As bibliotecas de sistema do .NET e os requisitos gráficos do Omega continuam valendo. [Requisitos do .NET no Linux](https://learn.microsoft.com/dotnet/core/install/linux) · [Instalação do Omega](https://www.duelistsunite.org/wiki/omega-install-guide)
+
+1. Extraia o ZIP inteiro. Abra um terminal na pasta extraída, ao lado de `wwwroot` e do executável.
+2. No Windows, rode no PowerShell:
+
+   ```powershell
+   .\BotTest.exe --urls http://localhost:58966
+   ```
+
+   No macOS ou Linux, rode no Terminal:
+
+   ```sh
+   chmod +x ./BotTest
+   ./BotTest --urls http://localhost:58966
+   ```
+
+3. Quando o terminal mostrar `Now listening on: http://localhost:58966`, abra o [painel local](http://localhost:58966) e siga [Começar um duelo](#começar-um-duelo). Mantenha o terminal aberto enquanto joga. Pressione **Ctrl+C** para encerrar.
+
+O ZIP do macOS não é notarizado. Se o macOS bloquear a abertura, confirme a origem do ZIP e consulte as [instruções da Apple para abrir um app de desenvolvedor não identificado](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+
+## Requisitos para compilar
 
 - **YGO Omega desktop** instalado e atualizado. Abra o jogo pelo menos uma vez para concluir a atualização. [Downloads oficiais](https://github.com/duelists-unite/omega-releases/releases/latest)
-- **SDK do .NET 10 LTS** para compilar e rodar a partir do código. O SDK inclui o runtime do ASP.NET Core. O projeto ainda usa `net9.0`, e os comandos abaixo usam o runtime compatível de versão superior quando o .NET 9 está ausente. O .NET 9 chegou ao fim do suporte. Use uma instalação atualizada do SDK 10. [Download do SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) · [Política de execução entre versões](https://learn.microsoft.com/dotnet/core/versions/selection#roll-forward)
+- **SDK do .NET 10 LTS** para compilar e rodar a partir do código. O SDK inclui o runtime do ASP.NET Core. [Download do SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 - **Navegador**, terminal e acesso ao NuGet na primeira compilação. O Git é necessário se você baixar por clonagem. O ZIP do código também funciona.
 - Rode o Omega e o painel no **mesmo computador**. O painel atende em `http://localhost:58966` e o wrapper usa a API do jogo em `http://127.0.0.1:19999`. Os comandos mantêm o painel acessível somente no próprio computador.
 
@@ -32,14 +64,13 @@ Rode `dotnet --list-sdks` e `dotnet --list-runtimes`. Com o SDK 10 instalado, a 
 ### Windows (PowerShell)
 
 ```powershell
-$env:DOTNET_ROLL_FORWARD = 'Major'
 dotnet run --project BotTest/BotTest.csproj --no-launch-profile -- --urls http://localhost:58966
 ```
 
 ### macOS e Linux (Terminal)
 
 ```sh
-DOTNET_ROLL_FORWARD=Major dotnet run --project BotTest/BotTest.csproj --no-launch-profile -- --urls http://localhost:58966
+dotnet run --project BotTest/BotTest.csproj --no-launch-profile -- --urls http://localhost:58966
 ```
 
 Quando aparecer `Now listening on: http://localhost:58966`, abra o [painel local](http://localhost:58966). Mantenha o terminal aberto durante o duelo. Para encerrar o painel, pressione **Ctrl+C** no terminal.
@@ -94,7 +125,7 @@ permite escolher outra pasta. As listas incluídas com o projeto ficam intactas.
 | Sintoma | O que conferir |
 | --- | --- |
 | `dotnet` não foi encontrado ou aparece `No SDKs were found` | Instale o **SDK** da arquitetura correta e abra um terminal novo. Confirme com `dotnet --list-sdks`. |
-| A execução pede `Microsoft.AspNetCore.App 9.0` ou `Microsoft.NETCore.App 9.0` | Confirme os runtimes 10 com `dotnet --list-runtimes` e use o comando completo do seu sistema na seção de instalação. |
+| A execução a partir do código pede `Microsoft.AspNetCore.App 10.0` ou `Microsoft.NETCore.App 10.0` | Confira os runtimes com `dotnet --list-runtimes` e instale o SDK 10 da arquitetura correta, ou use o ZIP autocontido em **Assets**. |
 | Falha ao restaurar pacotes | Confira a conexão com o NuGet e rode `dotnet restore BotTest/BotTest.csproj` na raiz do projeto. |
 | O navegador não abre o painel | Confira no terminal se a aplicação está rodando e use o endereço HTTP exibido. Se houver conflito na porta 58966, troque a porta em `--urls` e abra o endereço correspondente. A porta da API do jogo continua sendo 19999. |
 | **Connection failed** ou **No bot slot is available** | Confirme que existe uma vaga nova de **AI_Custom** na sala local. Clique em **Ready up** antes de **Start Duel**. Confira também a configuração da porta da API no Omega, se disponível. Este wrapper espera 19999. |
@@ -121,7 +152,7 @@ Os testes incluem situações reconstruídas de cinco duelos locais. Eles verifi
 
 ```sh
 for projeto in Tests/*Scenarios; do
-  DOTNET_ROLL_FORWARD=Major dotnet run --project "$projeto" || exit 1
+  dotnet run --project "$projeto" || exit 1
 done
 python3 -B Tools/test_duel_stats.py
 ```

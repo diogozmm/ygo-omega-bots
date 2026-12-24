@@ -4,8 +4,8 @@ Bots `AI_CUSTOM` para o YGO Omega: o painel `BotTest` (ASP.NET, porta 58966) esc
 
 ## Rodar
 - Build: `dotnet build BotTest/BotTest.csproj`
-- Painel: `cd BotTest && DOTNET_ROLL_FORWARD=Major dotnet bin/Debug/net9.0/BotTest.dll --urls http://localhost:58966`. Rode-o numa aba de Terminal: processos em segundo plano da sessão podem ser encerrados.
-- Cenários offline: `DOTNET_ROLL_FORWARD=Major dotnet run --project Tests/<Deck>Scenarios`
+- Painel: `cd BotTest && dotnet bin/Debug/net10.0/BotTest.dll --urls http://localhost:58966`. Rode-o numa aba de Terminal: processos em segundo plano da sessão podem ser encerrados.
+- Cenários offline: `dotnet run --project Tests/<Deck>Scenarios`
 
 ## Checklist de um bot novo (qualidade mínima)
 Referências: planejador → `BotTest/Game/AI/Bots/MasterDuel/Angelechy/`; pontuação → `BotTest/Game/AI/Bots/MasterDuel/Blitzclique/`.
