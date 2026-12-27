@@ -25,23 +25,29 @@ Instale e atualize o [YGO Omega desktop](https://github.com/duelists-unite/omega
 
 No Windows, confirme a arquitetura em **Configurações → Sistema → Sobre**. No Mac, veja **Sobre Este Mac**. No Linux, `uname -m` deve mostrar `x86_64`. As bibliotecas de sistema do .NET e os requisitos gráficos do Omega continuam valendo. [Requisitos do .NET no Linux](https://learn.microsoft.com/dotnet/core/install/linux) · [Instalação do Omega](https://www.duelistsunite.org/wiki/omega-install-guide)
 
-1. Extraia o ZIP inteiro. Abra um terminal na pasta extraída, ao lado de `wwwroot` e do executável.
+1. Extraia o ZIP inteiro. Abra um terminal na pasta extraída, ao lado de `wwwroot` e de `OmegaLauncher`.
 2. No Windows, rode no PowerShell:
 
    ```powershell
-   .\BotTest.exe --urls http://localhost:58966
+   .\OmegaLauncher.exe
    ```
 
    No macOS ou Linux, rode no Terminal:
 
    ```sh
-   chmod +x ./BotTest
-   ./BotTest --urls http://localhost:58966
+   chmod +x ./OmegaLauncher ./BotTest
+   ./OmegaLauncher
    ```
 
 3. Quando o terminal mostrar `Now listening on: http://localhost:58966`, abra o [painel local](http://localhost:58966) e siga [Começar um duelo](#começar-um-duelo). Mantenha o terminal aberto enquanto joga. Pressione **Ctrl+C** para encerrar.
 
 O ZIP do macOS não é notarizado. Se o macOS bloquear a abertura, confirme a origem do ZIP e consulte as [instruções da Apple para abrir um app de desenvolvedor não identificado](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+
+### Atualizações automáticas
+
+Abra o **OmegaLauncher** sempre que for jogar. Ele consulta a última release estável no GitHub, baixa o ZIP da sua plataforma e confere o SHA-256 antes de instalar. Se o GitHub estiver indisponível ou o download falhar na verificação, o launcher abre a versão instalada. A atualização ocorre antes de abrir o painel. Decklists salvas e ajustes de pontos Genesys ficam na pasta de dados do usuário.
+
+Se você usa a v0.1.0, baixe e extraia a release atual uma vez para obter o launcher.
 
 ## Requisitos para compilar
 

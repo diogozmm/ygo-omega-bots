@@ -24,23 +24,29 @@ Install and update the desktop version of YGO Omega. Run the game once to finish
 
 Check **Settings → System → About** on Windows or **About This Mac** on macOS to identify your architecture. On Linux, `uname -m` should show `x86_64`. Linux also requires the .NET system libraries for your distribution and the graphics drivers required by YGO Omega. [Linux .NET requirements](https://learn.microsoft.com/dotnet/core/install/linux) · [YGO Omega installation guide](https://www.duelistsunite.org/wiki/omega-install-guide)
 
-1. Extract the entire ZIP. Open a terminal in the extracted folder that contains the executable and `wwwroot`.
+1. Extract the entire ZIP. Open a terminal in the extracted folder that contains `OmegaLauncher` and `wwwroot`.
 2. On **Windows**, run this in PowerShell.
 
    ```powershell
-   .\BotTest.exe --urls http://localhost:58966
+   .\OmegaLauncher.exe
    ```
 
    On **macOS or Linux**, run this in Terminal.
 
    ```sh
-   chmod +x ./BotTest
-   ./BotTest --urls http://localhost:58966
+   chmod +x ./OmegaLauncher ./BotTest
+   ./OmegaLauncher
    ```
 
 3. Once the terminal shows `Now listening on: http://localhost:58966`, open the dashboard. Keep the terminal running while you play. Press **Ctrl+C** to shut it down. [Open the local dashboard](http://localhost:58966)
 
 The macOS ZIP is distributed without Apple notarization. If macOS blocks the executable, verify that you downloaded it from the official project release and follow Apple's instructions. [Apple's guide to opening an app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
+
+### Automatic updates
+
+Open **OmegaLauncher** each time you play. It checks the latest stable GitHub release at startup, downloads the ZIP for your platform, and verifies its SHA-256 before installing it. If GitHub is unreachable or the download fails verification, the launcher opens the installed version. An update runs before the dashboard starts. Saved decklists and Genesys point overrides stay in your local user data.
+
+If you have v0.1.0, download and extract the current release once to get the launcher.
 
 ## Start a duel
 
@@ -115,6 +121,8 @@ Wait for the listening message, then open the dashboard. [Open the local dashboa
 - `Tools/duel_stats.py` summarizes duel logs and replays with Python 3.10 or later.
 
 See the development notes and the Portuguese README for detailed planner behavior and diagnostics. [Development notes](CLAUDE.md) · [Planner and test details](README.pt-BR.md#planejamento-e-verificação-dos-cinco-bots-avançados)
+
+To build release ZIPs, run `python3 Tools/package_release.py 0.2.0` with the version you plan to tag. Use `--output` for a fresh destination. Upload the four ZIPs to the matching stable GitHub release.
 
 ## Credits
 
