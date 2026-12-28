@@ -109,7 +109,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private int _respondingWith;
 
         /// <summary>Slot of the opponent card our current response answers (kept until its target prompt).</summary>
-        private string? _responseTargetSlot;
 
         private static string Slot(DynamicCard card) => $"{card.CurrentCoordinates.Location}:{card.CurrentCoordinates.Sequence}";
 
@@ -306,6 +305,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             _lockDarkWaterFire = false;
             _negatedStarters.Clear();
             _negatedOwnMonsters.Clear();
+            _positions.Reset();
             _tracker.Reset();
             _opponentModel.Reset();
             _turn = -1;

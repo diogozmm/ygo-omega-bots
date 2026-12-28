@@ -22,6 +22,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         private IdleCmdData _idleState;
         private bool _measuredInvestment;
 
+        private readonly Planning.PositionPlanner _positions = new();
+        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing) =>
+            _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
+                (a, target) => TradeScore(a, target, view), (card, board) =>
+                Planning.PositionPlanner.Pair(card, board, view.MyExtra),
+                reason => Log(header, "POSITION", reason), finishing);
+
         public override async Task<IdleCmdResponse> OnIdleCmdAsync(DecisionContext<IdleCmdData> context, CancellationToken ct = default)
         {
             var header = context.Header;
@@ -33,6 +40,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
 
             var view = await BeginDecisionAsync(context, ct);
             var state = context.StateData;
+            if (_tracker.ObserveProgress(header.CurrentTurn, view.OppLp, view.MyMonsters))
+                Log(header, "RECOVERY", $"Stalled turns {_tracker.StalledTurns}, board lost {_tracker.Rebuilding}. Reassessing development.");
             int lethalDamage = Planning.BattleDamage.MainPhaseLethal(header, state, view.MyMonsters,
                 view.OppMonsters, view.OppLp, (a, t) => TradeScore(a, t, view));
             if (lethalDamage > 0)
@@ -48,6 +57,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 _wentFirst = header.CurrentTurn <= 1;
             }
 
+            if (_idleActions < MaxIdleActionsPerTurn && PositionAction(state, view, header, false) is { } setup)
+                return setup;
             if (++_idleActions > MaxIdleActionsPerTurn)
             {
                 Log(header, "SAFETY", "Idle action cap reached, leaving the Main Phase.");
@@ -70,7 +81,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             var plan = CurrentPlan(view, header);
             double nibiru = NibiruCovered(view) ? 0 : _opponentModel.Chance(Opponent.InterruptionKind.SummonCount);
             var candidates = BuildIdleCandidates(state, view, header, plan)
-                .Select(c => c with { Score = c.Score + (c.Label == $"Special Summon {Name(NonFinito)}" && _summons.Count < 4 && RemainingInDeck(view, Impasto) > 0
+                .Select(c => c with { Score = c.Score + (_tracker.Recovery > 0 && (c.Label.StartsWith("Normal Summon ") ||
+                    c.Label.StartsWith("Special Summon ") || c.Label == "Pendulum Summon") && c.Score > 0
+                    ? 6 * _tracker.Recovery : 0) + (c.Label == $"Special Summon {Name(NonFinito)}" && _summons.Count < 4 && RemainingInDeck(view, Impasto) > 0
                     ? 30 * nibiru : _summons.Count >= 4 && (c.Label.StartsWith("Special Summon ") || c.Label == "Pendulum Summon")
                     ? -55 * nibiru : 0) }).Where(c => c.Score > 0).OrderByDescending(c => c.Score).ToList();
             if (candidates.Count > 0)
@@ -584,6 +597,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
 
         private IdleCmdResponse LeaveMainPhase(IdleCmdData state, View view, BotStateHeader header)
         {
+            if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
+                return move;
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1)
             {
                 bool anyAttack = view.MyMonsters.Any(card => card.IsFaceup() && card.IsAttack() && card.Attack > 0);

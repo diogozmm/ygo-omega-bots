@@ -165,7 +165,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 {
                     _used.Add("MOURNER");
                     _respondingWith = GhostMourner;
-                    _responseTargetSlot = Slot(summoned);
+                    _tracker.Aim(GhostMourner, summoned);
                     _responsesThisTurn++;
                     Log(header, "RESPOND", $"Ghost Mourner on {Describe(summoned)} (threat {threat:0.0}): negate it, and they take its ATK if it leaves the field.");
                     return mourner.Index;
@@ -217,7 +217,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private int DecideInterruption(List<ChainOption> interruptions, View view, BotStateHeader header)
         {
-            var activator = FindActivator(view);
+            var activator = Planning.ChainResolution.Identify(FindActivator(view), interruptions.Select(o => o.Card),
+                view.OppMonsters, view.OppSpells);
             string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
             string activationKey = $"{activator.ID}:{activator.CurrentCoordinates.Location}:{activator.CurrentCoordinates.Sequence}:{header.CurrentTurn}:{_tracker.ResponseWindow}";
             if (_answeredActivations.Contains(activationKey) || activator.ID > 0 && activator.Negator.Location != 0)
@@ -237,9 +238,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
             double threshold = ResponseThreshold(view, header, threat, out string thresholdWhy);
             var best = interruptions
-                .Select(option => new { Option = option, Fit = InterruptionFit(option, activator, view, header) })
-                .Where(x => x.Fit > 0)
-                .OrderBy(x => x.Option.Cost - x.Fit)
+                .Select(option => new { Option = option, Fit = InterruptionFit(option, activator, view, header),
+                    Line = Planning.ChainResolution.Evaluate(activator, option.Card, view.OppMonsters, view.OppGrave.Count,
+                            mode: option.Card.IsCode(Verdict) && view.AngelechyMonsterCardsOnField < 5
+                                ? Planning.ChainResolution.Effect.Negate : null) })
+                .Where(x => x.Fit > 0 && x.Line.Useful)
+                .OrderBy(x => x.Option.Cost - x.Fit - x.Line.Adjustment)
                 .FirstOrDefault();
 
             if (best == null)
@@ -250,14 +254,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 _answeredActivations.Add(activationKey);
                 _responsesThisTurn++;
                 _respondingWith = best.Option.Card.ID;
-                _responseTargetSlot = activator.ID > 0 ? Slot(activator) : null;
                 if (best.Option.Card.IsCode(GhostMourner))
                 {
                     var summoned = _newOppCards.Where(card => At(card, CardLocation.MonsterZone) && card.IsFaceup()).OrderByDescending(card => ThreatOf(card, view)).FirstOrDefault();
                     if (summoned.ID > 0)
                     {
                         activatorName = $"{Describe(summoned)} (Special Summoned by {activatorName})";
-                        _responseTargetSlot = Slot(summoned);
+                        activator = summoned;
                     }
                     _used.Add("MOURNER");
                 }
@@ -265,7 +268,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 if (best.Option.Card.IsCode(DominusPurge) && At(best.Option.Card, CardLocation.Hand)) _lockDarkWaterFire = true;
                 if (best.Option.Card.IsCode(Verdict)) _used.Add("VER1");
                 if (best.Option.Card.IsCode(Disturbance)) { _used.Add("DIST1"); _used.Add("ENL_T"); }
-                Log(header, "RESPOND", $"{best.Option.Label} on {activatorName}: threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                Log(header, "RESPOND", $"{best.Option.Label} on {activatorName} ({best.Line.Reason}): threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                _tracker.Aim(_respondingWith, activator);
                 return best.Option.Index;
             }
 

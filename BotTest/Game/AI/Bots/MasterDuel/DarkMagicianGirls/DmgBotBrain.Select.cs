@@ -139,6 +139,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
         {
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
+            int pinned = _tracker.TargetIndex(_respondingWith, cards, hint, minimum);
+            if (pinned >= 0) return new byte[] { (byte)pinned };
             int need = Math.Max(1, minimum);
             var step = _intent;
 
@@ -230,7 +232,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                 DHint.TOGRAVE when cards.Any(c => InLoc(c, CardLocation.Deck)) => c => c.IsCode(DarkMagicianId) ? 3 : c.IsCode(DarkMagicianGirl) ? 2 : 1,
                 DHint.TOGRAVE or DHint.DISCARD or DHint.RELEASE or DHint.TRIBUTE => c => -KeepValue(c, view),
                 DHint.CONFIRM => c => -KeepValue(c, view),
-                DHint.REMOVE or DHint.DESTROY or DHint.TARGET or DHint.CONTROL or DHint.DISABLE or DHint.FACEDOWN => c => IsMine(c) ? -10 - KeepValue(c, view) : ThreatOf(Mask(c)) + (c.HasStatus(Status.Chaining) ? 3 : 0),
+                DHint.REMOVE or DHint.DESTROY or DHint.TARGET or DHint.CONTROL or DHint.DISABLE or DHint.FACEDOWN => c => IsMine(c) ? -10 - KeepValue(c, view) : ThreatOf(Mask(c)) + (c.HasStatus(Status.Chaining) ? 3 : 0) + Planning.DefensiveSimulator.RemovalGain(c, view.OppMonsters, view.MyMonsters, view.MyLp),
                 DHint.FACEUP => c => IsMine(c) ? c.Attack / 1000.0 : ThreatOf(c),
                 DHint.ATTACKTARGET => c => AttackTargetValue(c),
                 DHint.OPERATECARD => c => c.IsCode(DarkMagicianId) ? 5 : c.IsCode(Magikuriboh) ? 3 : 1,

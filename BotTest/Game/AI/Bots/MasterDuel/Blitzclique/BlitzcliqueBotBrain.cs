@@ -152,6 +152,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             public List<DynamicCard> OppGrave = new();
             public List<DynamicCard> OppBanished = new();
             public int OppHandCount;
+            public bool BanishInstead;
             public int MyLp;
             public int OppLp;
             public int[] Extra = Array.Empty<int>();
@@ -285,12 +286,16 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 _turn = header.CurrentTurn;
                 _idleActions = 0;
                 _usedEffects.Clear();
+                _clearForLethal = false;
+                _ogrePayment = false;
+                _finishBodies = 0;
                 _karmaelSpent = _handOnly = false;
                 _attempts.Clear();
                 _normalSummonUsed = false;
 
                 _blitzDestroyPicked = false;
                 _lastPlay = null;
+                _followUp = null;
                 _lastPlayHandCount = -1;
                 _openersHitThisTurn.Clear();
                 _interruptionsThisTurn.Clear();
@@ -311,6 +316,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         private void ResetDuel(string reason)
         {
+            _shifterUntil = _shifterGraveCount = 0;
             _botPlayer = -1;
             _wentFirst = null;
             _idleSeen = false;
@@ -319,6 +325,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             _opponentCardsSeen.Clear();
             _openerNegations.Clear();
             _lastOppPublic = new HashSet<int>();
+            _positions.Reset();
             _tracker.Reset();
             _opponentModel.Reset();
             _turn = -1;
@@ -372,6 +379,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 MyHand = view.Hand.Select(card => card.ID).ToList(),
                 AfterStep = _currentOpener
             });
+            ObserveShifter(view, header.CurrentTurn, OpponentChained(header));
+            if (events.Any()) _followUp = null;
             foreach (var e in events)
             {
                 if (e.CardId == Karmael && view.OppMonsters.Any(c => c.IsCode(Karmael) && c.Overlays?.Length == 0))

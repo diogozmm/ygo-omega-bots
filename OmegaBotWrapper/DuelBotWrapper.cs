@@ -108,7 +108,7 @@ namespace OmegaBotWrapper
             }
             catch (Exception ex)
             {
-                BotLogger.Error(BotID, "Heartbeat failed", ex);
+                BotLogger.Error(BotID, $"Heartbeat failed at turn {CurrentStateHeader.CurrentTurn}, phase {CurrentStateHeader.CurrentPhase}, state {CurrentStateHeader.CurrentStateCode}", ex);
             }
             finally
             {
@@ -206,7 +206,16 @@ namespace OmegaBotWrapper
         /// <returns>Will return True everytime the bot finishes one loop without error, or False otherwise</returns>
         private async Task<bool> Heartbeat(CancellationToken ct = default)
         {
-            CurrentStateHeader = await _api.GetBotStateHeader(BotID, ct);
+            try
+            {
+                CurrentStateHeader = await _api.GetBotStateHeader(BotID, ct);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound && CurrentStateHeader.CurrentTurn > 0)
+            {
+                // The session disappeared. Only the replay can establish the duel result.
+                BotLogger.Log(BotID, "Session", $"Omega returned 404 polling state after turn {CurrentStateHeader.CurrentTurn}, phase {CurrentStateHeader.CurrentPhase}, state {CurrentStateHeader.CurrentStateCode}. Session unavailable, result unknown.");
+                return false;
+            }
             var state = (BotState)CurrentStateHeader.CurrentStateCode;
             var payload = await _dispatcher.DispatchAsync(state, ct);
             if (payload == null)
@@ -270,6 +279,7 @@ namespace OmegaBotWrapper
             }
             List("Summon", data.SummonableCards, MainAction.Summon);
             List("SpSummon", data.SpecialSummonableCards, MainAction.SpSummon);
+            List("Repos", data.ReposableCards, MainAction.Repos);
             List("SetMon", data.MonsterSetableCards, MainAction.SetMonster);
             List("SetST", data.SpellSetableCards, MainAction.SetSpell);
             foreach (var c in data.ActivableCards ?? Array.Empty<DynamicCard>())
@@ -281,7 +291,7 @@ namespace OmegaBotWrapper
 
         internal void LogBattleCmdState(BattleCmdData data)
         {
-            BotLogger.Log(BotID, "BattleCmd", $"Attackable={data.AttackableCards?.Length ?? 0} Activable={data.ActivableCards?.Length ?? 0} CanM2={data.CanMainPhaseTwo} CanEnd={data.CanEndPhase}");
+            BotLogger.Log(BotID, "BattleCmd", $"Attackable={data.AttackableCards?.Length ?? 0} Activable={data.ActivableCards?.Length ?? 0} Descriptions=[{string.Join(",", data.ActivableDescriptions ?? Array.Empty<int>())}] CanM2={data.CanMainPhaseTwo} CanEnd={data.CanEndPhase}");
             if (data.AttackableCards != null)
             {
                 for (int i = 0; i < data.AttackableCards.Length; i++)

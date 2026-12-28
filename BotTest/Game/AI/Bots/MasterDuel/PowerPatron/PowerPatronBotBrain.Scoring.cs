@@ -129,7 +129,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             if (IsMine(card))
                 return -10 + (card.IsCode(Jupredo) || card.IsCode(Junoldo) || card.IsCode(Vidolium) ? 4 : 0);
             var masked = Mask(card);
-            double value = ThreatOf(masked, view);
+            double value = ThreatOf(masked, view) + Planning.DefensiveSimulator.RemovalGain(masked, view.OppMonsters, view.MyMonsters, view.MyLp);
             if (masked.ID > 0 && OpponentKnowledge.Untargetable(masked.ID, OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells)))
                 value -= 6;
             return value;

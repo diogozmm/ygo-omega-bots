@@ -87,6 +87,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
 
+            int pinned = _tracker.TargetIndex(_respondingWith, cards, hint, minimum);
+            if (pinned >= 0) return new byte[] { (byte)pinned };
             int need = Math.Max(1, minimum);
             bool allMine = cards.All(IsMine);
             bool allOpp = cards.All(card => !IsMine(card));
@@ -362,9 +364,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             // Sky Striker: the Seneschal we gave them is a floodgate in their Main Monster Zone.
             if (shown.IsCode(Seneschal))
                 return _matchup == Matchup.SkyStriker ? -5 : 1.5;
-            double value = RemovalValue(card, view);
-            if (_responseTargetSlot != null && Slot(card) == _responseTargetSlot)
-                value += 6; // the card our response was chained to
+            double value = RemovalValue(card, view) + Planning.DefensiveSimulator.RemovalGain(shown, view.OppMonsters, view.MyMonsters, view.MyLp);
             if (card.HasStatus(Status.Chaining) || _newOppCards.Any(c => c.ID == card.ID && c.CurrentCoordinates.Sequence == card.CurrentCoordinates.Sequence && c.CurrentCoordinates.Location == card.CurrentCoordinates.Location))
                 value += 2; // the card that is activating / was just summoned
             if (card.IsDisabled())

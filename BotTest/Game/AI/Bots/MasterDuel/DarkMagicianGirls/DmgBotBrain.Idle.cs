@@ -14,6 +14,16 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
         /// <summary>Minimum gain over stopping for the bot to commit another card this turn.</summary>
         private const double ContinueMargin = 0.2;
 
+        private readonly Planning.PositionPlanner _positions = new();
+        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing) =>
+            _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
+                (a, target) => TradeScore(a, target, view), (card, board) =>
+                (IsDmNamed(card.ID) && view.MyExtra.Contains(EbonIllusionMagician) &&
+                    board.Count(m => m.IsFaceup() && IsDmNamed(m.ID)) >= 2 ||
+                    card.IsCode(DarkMagicianGirl) && view.MyExtra.Contains(MagiMagiGal) &&
+                    board.Count(m => m.IsFaceup() && m.IsCode(DarkMagicianGirl)) >= 2),
+                reason => Log(header, "POSITION", reason), finishing, c => c.IsCode(Magikuriboh, KuribohMultiply) || (!IsBossMonster(c.ID) && c.Defense > c.Attack && view.OppMonsters.Any(m => m.IsFaceup() && m.Attack > c.Attack)));
+
         public override async Task<IdleCmdResponse> OnIdleCmdAsync(DecisionContext<IdleCmdData> context, CancellationToken ct = default)
         {
             var header = context.Header;
@@ -21,6 +31,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                 _botPlayer = header.CurrentPlayer;
             var view = await BeginDecisionAsync(context, ct);
             var state = context.StateData;
+            if (_tracker.ObserveProgress(header.CurrentTurn, view.OppLp, view.MyMonsters))
+                Log(header, "RECOVERY", $"Stalled turns {_tracker.StalledTurns}, board lost {_tracker.Rebuilding}. Reassessing development.");
             int lethalDamage = Planning.BattleDamage.MainPhaseLethal(header, state, view.MyMonsters,
                 view.OppMonsters, view.OppLp, (a, t) => TradeScore(a, t, view));
             if (lethalDamage > 0)
@@ -37,6 +49,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             _respondingWith = 0;
             CheckExpectedPick(view, header);
 
+            if (_idleActions < MaxIdleActionsPerTurn && PositionAction(state, view, header, false) is { } setup)
+                return setup;
             if (++_idleActions > MaxIdleActionsPerTurn)
             {
                 Log(header, "SAFETY", "Idle action cap reached, leaving the Main Phase.");
@@ -79,7 +93,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             foreach (var (line, value, _) in ranked)
             {
                 var first = line.Steps[0];
-                if (value - plan.StopScore <= ContinueMargin)
+                if (value - plan.StopScore <= ContinueMargin * (1 - _tracker.Recovery / 3.0))
                     break;
                 string key = StepKey(first);
                 if (_attempts.GetValueOrDefault(key) >= 2)
@@ -278,21 +292,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                 return card.SetSpellTrap();
             }
 
-            // Souls (0 ATK) / Kuribohs stay in Defense; a weaker monster facing a bigger attacker goes to Defense in Main 2.
-            var strongest = view.OppMonsters.Where(c => c.IsFaceup() && c.IsAttack()).Select(c => c.Attack).DefaultIfEmpty(0).Max();
-            bool main2OrFirst = (DuelPhase)header.CurrentPhase == DuelPhase.Main2 || header.CurrentTurn <= 1;
-            foreach (var card in state.ReposableCards ?? Array.Empty<DynamicCard>())
-            {
-                if (!card.IsFaceup() || !card.IsAttack() || !main2OrFirst)
-                    continue;
-                bool weak = card.Attack == 0 || card.IsCode(Magikuriboh, KuribohMultiply) || (strongest > card.Attack && card.Defense > card.Attack && !IsBossMonster(card.ID));
-                if (weak && !_used.Contains($"REPOS{card.CurrentCoordinates.Sequence}"))
-                {
-                    _used.Add($"REPOS{card.CurrentCoordinates.Sequence}");
-                    Log(header, "POSITION", $"{CardName(card.ID)} to Defense ({card.Attack} ATK vs their best {strongest}).");
-                    return card.Reposition();
-                }
-            }
             return null;
         }
 
@@ -300,6 +299,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
 
         private IdleCmdResponse LeaveMainPhase(IdleCmdData state, View view, BotStateHeader header)
         {
+            if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
+                return move;
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1 &&
                 view.MyMonsters.Any(c => c.IsFaceup() && c.IsAttack() && c.Attack > 0))
             {

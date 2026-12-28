@@ -90,6 +90,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         {
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
+            int pinned = _tracker.TargetIndex(_pendingCard, cards, hint, minimum);
+            if (pinned >= 0) return new byte[] { (byte)pinned };
             int need = Math.Max(1, minimum);
             ResolveChainPending(hint);
             bool allFromDeck = cards.All(c => (c.CurrentCoordinates.Location & (byte)CardLocation.Deck) != 0);

@@ -1,3 +1,4 @@
+using BotTest.Web;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Json;
@@ -12,20 +13,18 @@ const long maxExpandedBytes = 1024L * 1024 * 1024;
 var bundled = AppContext.BaseDirectory;
 var rid = RuntimeInformation.RuntimeIdentifier;
 var executable = OperatingSystem.IsWindows() ? "BotTest.exe" : "BotTest";
-var versions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-    "OmegaBot", "Versions", rid);
+var versions = InstalledBuild.Root;
+bool updateUnavailable = false;
+Version? remoteVersion = null;
 
 try
 {
     Directory.CreateDirectory(versions);
     using var launcherLock = new FileStream(Path.Combine(versions, ".launcher.lock"),
         FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-    var installed = Directory.EnumerateDirectories(versions)
-        .Where(path => Version.TryParse(Path.GetFileName(path), out _) && IsComplete(path))
-        .Append(bundled)
-        .Where(IsComplete)
-        .OrderByDescending(ReadVersion)
-        .ToArray();
+    var installed = InstalledBuild.List(true).Select(x => x.Path)
+        .Concat(IsComplete(bundled) ? new[] { bundled } : Array.Empty<string>())
+        .OrderByDescending(ReadVersion).ToArray();
     var current = installed.FirstOrDefault() ?? throw new IOException("The bundled bot files are missing. Extract the entire release ZIP.");
     var selected = current;
     using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -36,6 +35,7 @@ try
     catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException
         or JsonException or FormatException or OperationCanceledException or InvalidDataException)
     {
+        updateUnavailable = true;
         Console.WriteLine($"Update unavailable. Using {ReadVersion(current)}. {error.Message}");
     }
 
@@ -50,17 +50,8 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
     return 1;
 }
 
-bool IsComplete(string directory) =>
-    File.Exists(Path.Combine(directory, executable)) &&
-    File.Exists(Path.Combine(directory, "wwwroot", "index.html")) &&
-    ReadVersion(directory) > new Version(0, 0, 0);
-
-static Version ReadVersion(string directory)
-{
-    var file = Path.Combine(directory, "VERSION");
-    return File.Exists(file) && Version.TryParse(File.ReadAllText(file).Trim(), out var version)
-        ? version : new Version(0, 0, 0);
-}
+static bool IsComplete(string directory) => InstalledBuild.Read(directory, true) > new Version(0, 0, 0);
+static Version ReadVersion(string directory) => InstalledBuild.Read(directory);
 
 Process StartBot(string directory, string[] arguments)
 {
@@ -69,6 +60,8 @@ Process StartBot(string directory, string[] arguments)
         WorkingDirectory = directory,
         UseShellExecute = false,
     };
+    start.Environment["OMEGABOT_UPDATE_UNAVAILABLE"] = updateUnavailable ? "1" : "0";
+    start.Environment["OMEGABOT_LATEST"] = remoteVersion?.ToString() ?? "";
     start.ArgumentList.Add("--urls");
     start.ArgumentList.Add("http://localhost:58966");
     foreach (var argument in arguments)
@@ -84,8 +77,10 @@ async Task<string> UpdateAsync(string current, CancellationToken ct)
         $"https://api.github.com/repos/{repository}/releases/latest", ct);
     if (release is null || !release.Tag.StartsWith('v') ||
         !Version.TryParse(release.Tag[1..], out var latest) || latest.Build < 0 ||
-        latest.Revision != -1 || release.Tag != $"v{latest}" || latest <= ReadVersion(current))
-        return current;
+        latest.Revision != -1 || release.Tag != $"v{latest}")
+        throw new InvalidDataException("Invalid stable release metadata.");
+    remoteVersion = latest;
+    if (latest <= ReadVersion(current)) return current;
 
     var packageName = $"ygo-omega-bots-{rid}";
     var asset = release.Assets.FirstOrDefault(asset => asset.Name == packageName + ".zip");
@@ -147,6 +142,8 @@ async Task<string> UpdateAsync(string current, CancellationToken ct)
         {
             var path = Path.Combine(unpacked, executable);
             File.SetUnixFileMode(path, File.GetUnixFileMode(path) | UnixFileMode.UserExecute);
+            var launcher = Path.Combine(unpacked, "OmegaLauncher");
+            if (File.Exists(launcher)) File.SetUnixFileMode(launcher, File.GetUnixFileMode(launcher) | UnixFileMode.UserExecute);
         }
 
         if (Directory.Exists(destination))

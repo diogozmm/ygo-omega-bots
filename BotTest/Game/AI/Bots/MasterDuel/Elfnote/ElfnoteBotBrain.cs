@@ -277,6 +277,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             _opponentCardsSeen.Clear();
             _lastOppFieldSlots = new Dictionary<string, int>();
             _negatedOwnMonsters.Clear();
+            _positions.Reset();
             _tracker.Reset();
             _opponentModel.Reset();
             _turn = -1;

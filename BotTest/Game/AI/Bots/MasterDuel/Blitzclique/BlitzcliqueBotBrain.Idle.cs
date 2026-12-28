@@ -13,6 +13,17 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
     {
         internal sealed record IdleCandidate(double Score, string Label, string Reason, Func<IdleCmdResponse> Execute);
 
+        private string? _followUp;
+        private readonly Planning.PositionPlanner _positions = new();
+        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing) =>
+            _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
+                (a, target) => TradeScore(a, target, view), (card, board) =>
+                !_handOnly && BlitzcliqueExtraRoutes.Search(board.Where(x => x.IsFaceup()).Select(x => BlitzcliqueExtraRoutes.Body.From(x)),
+                    view.Extra, id => PlannedValue(id, view, view.OppMonsters.Count > 0, view.OppField.Any(), view.Hand.Count > 0,
+                        view.OppMonsters.Any(m => m.IsFaceup() && m.IsAttack() && m.IsSpecialSummoned)),
+                    required: new[] { card.ID }, budget: 64).Values.Any(route => route.Score >= 65),
+                reason => Log(header, "POSITION", reason), finishing);
+
         public override async Task<IdleCmdResponse> OnIdleCmdAsync(DecisionContext<IdleCmdData> context, CancellationToken ct = default)
         {
             var header = context.Header;
@@ -25,10 +36,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             var view = await BeginDecisionAsync(context, ct);
             var state = context.StateData;
+            _clearForLethal = false;
+            _finishBodies = 0;
+            if (ObserveRecovery(header.CurrentTurn, view))
+                Log(header, "RECOVERY", $"Stalled turns {_tracker.StalledTurns}, board lost {_tracker.Rebuilding}. Reassessing development.");
             int lethalDamage = Planning.BattleDamage.MainPhaseLethal(header, state, view.MyMonsters,
                 view.OppMonsters, view.OppLp, (a, t) => TradeScore(a, t, view));
             if (lethalDamage > 0)
             {
+                LogExtra(state, view, header, Array.Empty<IdleCandidate>(), "visible lethal", lethalDamage);
                 Log(header, "LETHAL", $"Main Phase: {lethalDamage} visible damage vs {view.OppLp} LP, go to battle.");
                 return MainAction.ToBattlePhase;
             }
@@ -39,6 +55,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 _wentFirst = header.CurrentTurn <= 1;
             }
 
+            if (_idleActions < MaxIdleActionsPerTurn && PositionAction(state, view, header, false) is { } setup)
+                return setup;
             if (++_idleActions > MaxIdleActionsPerTurn)
             {
                 Log(header, "SAFETY", "Idle action cap reached, leaving the Main Phase.");
@@ -47,17 +65,20 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             if (_idleActions == 1)
             {
+                if (view.BanishInstead) Log(header, "SHIFTER", $"Plan without new graveyard resources through turn {_shifterUntil}.");
                 Log(header, "TURN", $"Own turn {(_wentFirst == true ? "(went first)" : "(went second)")} | LP {view.MyLp} vs {view.OppLp} | hand: {string.Join("; ", view.Hand.Select(Name))} | " +
                     $"opp field: {view.OppField.Count()} card(s), opp hand {view.OppHandCount} | matchup {_matchup} | likely interruptions: {_opponentModel.Explain()}");
             }
 
             var (candidates, forecasts, ranked) = RankActions(state, view, header);
+            if (candidates.Count == 0) LogExtra(state, view, header, candidates, "leave phase", 0);
             if (candidates.Count > 0)
             {
                 var top = ranked[0];
+                LogExtra(state, view, header, candidates, top.Adjusted > 0 ? candidates[top.Index].Label : "leave phase", top.Adjusted);
                 if (top.Adjusted <= 0) return LeaveMainPhase(state, view, header);
                 var chosen = candidates[top.Index];
-                if (header.CurrentTurn > 1 && chosen.Label.StartsWith("Normal Summon "))
+                if (header.CurrentTurn > 1 && chosen.Label.StartsWith("Normal Summon ") && !chosen.Reason.StartsWith("prepare Extra:"))
                 {
                     var normal = (state.SummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c => (chosen.Label == $"Normal Summon {Name(c)}" || c.IsCode(VortexTrooper) && chosen.Label == "Normal Summon Vortex Trooper"));
                     var safe = Planning.DefensiveSimulator.SaferSet(state.MonsterSetableCards, normal, view.OppMonsters, view.MyMonsters, view.MyLp);
@@ -69,6 +90,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     }
                 }
 
+                if (GenesysRoutes)
+                {
+                    if (_followUp != null)
+                        Log(header, "PLAN", chosen.Label == _followUp ? $"Continue {_followUp}" :
+                            $"Replanned {_followUp} -> {chosen.Label} after checking current options");
+                    _followUp = forecasts[top.Index].Line.Split(" → ").Skip(1).FirstOrDefault();
+                }
                 if (forecasts[top.Index].Line.Contains("→"))
                     Log(header, "COMBO", forecasts[top.Index].Line);
                 if (ranked.Any(choice => choice.Changed))
@@ -95,22 +123,111 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         internal (List<IdleCandidate> Actions, List<(double Bonus, string Line)> Forecasts, IReadOnlyList<ScoredChoice> Ranking)
             RankActions(IdleCmdData state, View view, BotStateHeader header)
         {
+            int finish = MainFinish(view, state, header);
+            if (finish > 0 && !_normalSummonUsed && view.OppMonsters.Count == 0 &&
+                (state.SummonableCards ?? Array.Empty<DynamicCard>()).Any(c => DirectFinish(view, c))) finish = 0;
+            if (finish > 0 && TryActivableFrom(state, WhiskerBlitzclique, CardLocation.Hand, 0, out var finisher))
+            {
+                var line = new IdleCandidate(200, "Whisker (hand)", $"lethal with {finish} summon(s) before battle", () =>
+                {
+                    _clearForLethal = true;
+                    _finishBodies = finish;
+                    return Activate(finisher, WhiskerBlitzclique, 0, Pending.WhiskerSummon);
+                });
+                return (new() { line }, new() { (0, line.Reason) },
+                    RobustScoring.Rank(new[] { new ScoredOption(line.Label, 200, StepTags.SpecialSummon, 0, true) },
+                        new Dictionary<InterruptionKind, double>()));
+            }
             var candidates = BuildIdleCandidates(state, view, header).Where(candidate => candidate.Score > 0)
                 .GroupBy(c => c.Label).Select(g => g.MaxBy(c => c.Score)!).ToList();
             if (candidates.Count == 0) return (candidates, new(), Array.Empty<ScoredChoice>());
             var combo = Combo(view);
+            var plan = candidates.Any(c => c.Label is "Activate Coulomb" or "Coulomb effect") &&
+                !Used(HideoutCoulomb, 1) && !UnsafeToken(view)
+                ? SearchRoute(view, BlitzMonsters.Where(id => RemainingInDeck(view, id) > 0), true) : default;
+            combo.PreferredSearch = plan.Id;
+            if (plan.Id > 0) Log(header, "EXTRA PLAN", "Coulomb → " + plan.Line);
             bool openingDraw = candidates.Any(c => c.Label is "Pot of Extravagance" or "Link Apple");
             var forecasts = candidates.Select(candidate => combo.Forecast(candidate.Label)).ToList();
+            bool extraReady = plan.Id > 0 || GenesysRoutes && candidates.Any(c => c.Score >= 78 &&
+                (c.Label.StartsWith("Extra: ") || c.Reason.Contains("Extra: ")));
+            // The same last Thunder cannot be both the normal summon and Steppleader's body.
+            // Compare only actions offered now. Never replay an index from a forecast.
+            var lastThunder = view.Hand.Where(IsThunder).ToArray();
+            bool conserveNormal = GenesysRoutes && !_normalSummonUsed && lastThunder.Length == 1 &&
+                candidates.Any(c => c.Label == "Steppleader effect" && c.Score >= 45) &&
+                candidates.Any(c => c.Label == $"Normal Summon {Name(lastThunder[0])}" && c.Score < 100 &&
+                    !c.Reason.StartsWith("prepare Extra:")) &&
+                !DirectFinish(view, lastThunder[0]) && !LiveKarmael(view.OppMonsters, view.OppGrave.Count, _karmaelSpent);
             var options = candidates.Select((candidate, i) =>
             {
                 var (tags, loss, locked) = ActionProfile(candidate.Label);
-                return new ScoredOption(candidate.Label, candidate.Score + (openingDraw ? 0 : forecasts[i].Bonus) + KarmaelAdjustment(candidate.Label, view), tags, loss, locked);
+                bool closesExtra = candidate.Label is "Surge (hand)" or "Grain (hand)" or "Whisker (hand)" or "Overvolt";
+                double score = candidate.Score + (openingDraw ? 0 : forecasts[i].Bonus) + KarmaelAdjustment(candidate.Label, view);
+                if (plan.Id > 0 && candidate.Label is "Activate Coulomb" or "Coulomb effect")
+                    score = Math.Max(score, plan.Score + 10);
+                if (conserveNormal && candidate.Label == "Steppleader effect")
+                    score = Math.Max(score, 98);
+                if (GenesysRoutes && candidate.Label == _followUp && !openingDraw && score >= 40 &&
+                    !(extraReady && closesExtra)) score += 9;
+                if (extraReady && closesExtra) score -= 22;
+                return new ScoredOption(candidate.Label, score, tags, loss, locked);
             }).ToList();
             var chances = _variant.RobustPlanning && _opponentModel.ChanceAny() >= 0.05
                 ? _opponentModel.Chances()
                 : new Dictionary<InterruptionKind, double>();
+            if (GenesysRoutes)
+            {
+                bool live = LiveKarmael(view.OppMonsters, view.OppGrave.Count, _karmaelSpent);
+                var probe = Probe(options, chances, _opponentModel.HoldChance, live,
+                    view.OppGrave.Select(c => ReturnRisk(c.ID, view.OppGrave.Count)).DefaultIfEmpty(0).Min());
+                if (probe.Index >= 0)
+                {
+                    var play = options[probe.Index];
+                    options[probe.Index] = play with { Score = play.Score + probe.Bonus };
+                    candidates[probe.Index] = candidates[probe.Index] with
+                        { Reason = candidates[probe.Index].Reason + $"; draw out {probe.Answer} before {probe.Follow}" };
+                }
+            }
             var ranked = RobustScoring.Rank(options, chances);
             return (candidates, forecasts, ranked);
+        }
+
+        // A probe must have independent value if the opponent holds, and leave the payoff
+        // available if interrupted. Do not trade a search for a likely turn-wide search lock.
+        internal static (int Index, double Bonus, string Answer, string Follow) Probe(
+            IReadOnlyList<ScoredOption> options, IReadOnlyDictionary<InterruptionKind, double> chances,
+            double hold, bool karmael, double returnRisk)
+        {
+            (int Index, double Bonus, string Answer, string Follow) best = (-1, 0, "", "");
+            if (karmael && (returnRisk >= 10 || options.Any(c => c.Label is "Chalice on Karmael" or
+                "Breakaway (bounce + destroy)" or "Thunder King tribute"))) return best;
+            for (int i = 0; i < options.Count; i++)
+            {
+                var probe = options[i];
+                if (probe.TimingLocked || probe.Score < 20 || probe.LossIfStopped <= 0) continue;
+                foreach (var payoff in options.Where(c => c.Score > probe.Score && !c.TimingLocked))
+                {
+                    if (karmael)
+                    {
+                        if (probe.Label is not ("Prison search" or "Foolish Burial") ||
+                            payoff.Label is not ("Kamra (hand)" or "Surge (hand)" or "Whisker (hand)" or "Grain (hand)")) continue;
+                        double bonus = Math.Min(30, 34 - returnRisk * 2);
+                        if (bonus > best.Bonus) best = (i, bonus, "Karmael", payoff.Label);
+                        continue;
+                    }
+                    if (payoff.LossIfStopped <= probe.LossIfStopped || payoff.Score - probe.Score > 14 ||
+                        chances.GetValueOrDefault(InterruptionKind.SearchLock) >= 0.25 && probe.Tags.HasFlag(StepTags.DeckSearch)) continue;
+                    foreach (var (kind, chance) in chances)
+                    {
+                        if (kind is InterruptionKind.SearchLock or InterruptionKind.SummonDraw or InterruptionKind.SummonCount ||
+                            !StepTagRules.Hits(kind, probe.Tags) || !StepTagRules.Hits(kind, payoff.Tags)) continue;
+                        double bonus = (payoff.LossIfStopped - probe.LossIfStopped) * chance * (1 - hold);
+                        if (bonus > best.Bonus) best = (i, bonus, kind.ToString(), payoff.Label);
+                    }
+                }
+            }
+            return best;
         }
 
         /// <summary>
@@ -159,11 +276,21 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             v.MyMonsters.Any(c => c.IsCode(WhiskerBlitzclique) && c.IsFaceup() && !c.IsDisabled()) &&
             !Used(WhiskerBlitzclique, 1) && v.MySpells.Any(c => c.IsCode(ReturnStroke, InfiniteImpermanence, Alternator));
 
+        private static int DirectDamage(View v) => v.MyMonsters.Where(c => c.IsAttack() && c.IsFaceup() && !c.Attacked &&
+            !c.HasStatus(Status.Forbidden | Status.AttackCanceled | Status.DestroyConfirmed | Status.LeaveConfirmed))
+            .Sum(c => Math.Max(0, c.Attack));
+
+        private static int HandAttack(View v, DynamicCard card) => card.Attack +
+            (IsThunder(card) && v.MySpells.Any(c => c.IsCode(HideoutCoulomb) && c.IsFaceup() && !c.IsDisabled()) ? 500 : 0);
+
+        private static bool DirectFinish(View v, DynamicCard c) => c.Level is > 0 and <= 4 && c.Attack > 0 &&
+            c.IsCode(BlitzMonsters) && v.OppLp > 0 && DirectDamage(v) + HandAttack(v, c) >= v.OppLp;
+
         private IEnumerable<IdleCandidate> BuildIdleCandidates(IdleCmdData state, View view, BotStateHeader header)
         {
             var phase = (DuelPhase)header.CurrentPhase;
             bool goingSecondTurn = _wentFirst == false && header.CurrentTurn <= 2;
-            if (HoldBoard(view))
+            if (HoldBoard(view) && !OfferedExtra(state).Any(c => c.IsCode(Drastrius, Gymir)))
             {
                 // Preserve follow-up. Still activate the field boost and set defensive cards.
                 if (!view.OnMyField(HideoutCoulomb) && TryActivableFrom(state, HideoutCoulomb, CardLocation.Hand, -1, out var boost))
@@ -173,18 +300,32 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 yield break;
             }
             foreach (var option in HybridActions(state, view, header)) yield return option;
+            // Compare a legal direct attack against holding the last engine piece.
+            if (GenesysRoutes && state.CanBattlePhase && phase == DuelPhase.Main1 && !_normalSummonUsed &&
+                !view.OppMonsters.Any() && header.CurrentTurn > 1)
+            {
+                foreach (var c in state.SummonableCards ?? Array.Empty<DynamicCard>())
+                {
+                    if (c.Level is <= 0 or > 4 || c.Attack <= 0 || !c.IsCode(BlitzMonsters)) continue;
+                    int damage = HandAttack(view, c);
+                    int ready = DirectDamage(view);
+                    bool lethal = DirectFinish(view, c);
+                    if (!lethal && (RecoveryPressure == 0 || c.IsCode(CrackleBlitzclique) && RecoveryPressure < 3)) continue;
+                    yield return new(lethal ? 185 : 28 + RecoveryPressure * 7 + damage / 500.0,
+                        $"Normal Summon {Name(c)}", $"open attack for {damage}, holding leaves {ready}",
+                        () => NormalSummon(c));
+                }
+            }
             int payoffs = DestructionPayoffs(view);
             bool coulombFaceUp = view.OnMyField(HideoutCoulomb);
             double summonPenalty = _summonPunished && _summons.Count - (_normalSummonUsed ? 1 : 0) >= 2 ? 25 : 0;
 
-            // 1. Pot of Extravagance: only legal at the very start of Main Phase 1. The Extra Deck is mostly locked
-            //    by our own hand effects, so banishing 6 for 2 cards costs almost nothing.
+            // Pot of Extravagance is only legal at the very start of Main Phase 1.
             if (TryActivable(state, PotOfExtravagance, -1, out var pot))
                 yield return new IdleCandidate(100, "Pot of Extravagance", "start of Main Phase 1, Extra Deck is mostly unusable under the Blitzclique lock",
                     () => Activate(pot, PotOfExtravagance, -1, Pending.Extravagance));
 
-            // 1b. Link Apple (Genesys): the Extra Deck is only Toxic Boxfish, so it always discards itself and draws 1,
-            //     and the banished Boxfish can negate a face-up opponent card. Draw before planning the rest.
+            // Link Apple in variants that run it.
             if (TryActivableFrom(state, LinkApple, CardLocation.Hand, -1, out var apple))
             {
                 double negate = BestNegateTarget(view, out var negTarget);
@@ -272,7 +413,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 {
                     double score = 50 + payoffs * 6 + bestBody - summonPenalty;
                     yield return new IdleCandidate(score, "Steppleader effect", $"free body + self-destruction triggers {payoffs} payoff(s) and enables Whisker",
-                        () => Activate(stepEffect, Steppleader, 1, Pending.SteppleaderSummon));
+                        () => { _stepBody = 0; return Activate(stepEffect, Steppleader, 1, Pending.SteppleaderSummon); });
                 }
             }
 
@@ -327,7 +468,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             // 8b. Foolish Burial: Emi to the GY when something can bring her back to hand this turn (her trigger fires
             //     on any non-draw add), otherwise a Thunder for Steppleader / Return Stroke to recover later.
-            if (TryActivable(state, FoolishBurial, -1, out var foolish))
+            if (!view.BanishInstead && TryActivable(state, FoolishBurial, -1, out var foolish))
             {
                 bool emiRecoverable = EmiTriggerAvailable && RemainingInDeck(view, EmiBlitzclique) > 0 &&
                     ((view.OnMyField(Steppleader) && !Used(Steppleader, 0)) || (view.InMyGrave(ReturnStroke) && !Used(ReturnStroke, 2)));
@@ -477,14 +618,19 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     .Select(id => NeedScore(id, view, header))
                     .DefaultIfEmpty(0)
                     .Max();
-                if (fodder.ID > 0 && !_searchLocked && want - KeepValue(fodder, view, header) >= 2)
+                var route = fodder.ID > 0 ? SearchRoute(view, BlitzMonsters.Where(id => RemainingInDeck(view, id) > 0), false, fodder) : default;
+                if (route.Id > 0)
+                    yield return new IdleCandidate(route.Score + 8, "Alternator search", route.Line,
+                        () => Activate(alternator, Alternator, 1, Pending.AlternatorSearch));
+                else if (fodder.ID > 0 && !_searchLocked && want - KeepValue(fodder, view, header) >= 2)
                     yield return new IdleCandidate(40 + want * 3, "Alternator search", $"shuffle {Name(fodder)} (spent) to search a Thunder",
                         () => Activate(alternator, Alternator, 1, Pending.AlternatorSearch));
             }
 
             if (TryActivableFrom(state, Alternator, CardLocation.Grave, 2, out var alternatorGy) && !_searchLocked)
             {
-                double want = Math.Max(NeedScore(HideoutCoulomb, view, header), NeedScore(Breakaway, view, header));
+                double want = new[] { HideoutCoulomb, Breakaway, Overvolt, Steppleader }
+                    .Where(id => RemainingInDeck(view, id) > 0).Select(id => NeedScore(id, view, header)).DefaultIfEmpty(0).Max();
                 if (want >= 6)
                     yield return new IdleCandidate(42 + want * 2 - (exosisterRisk ? 40 : 0), "Alternator (GY)", "banish to search Coulomb / a Blitzclique Spell" + (exosisterRisk ? " (Exosister risk)" : ""),
                         () => Activate(alternatorGy, Alternator, 2, Pending.AlternatorGraveSearch));
@@ -497,6 +643,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     yield return new IdleCandidate(66 - (exosisterRisk ? 40 : 0), "Return Stroke (GY)", "return Emi to hand: her trigger destroys a card and summons again",
                         () => Activate(strokeGy, ReturnStroke, 2, Pending.ReturnStrokeRecover));
             }
+        }
+
+        internal static bool ReserveDuplicate(View v, int id)
+        {
+            if (id is not (ForbiddenChalice or InfiniteImpermanence or MysticalSpaceTyphoon) ||
+                !v.MySpells.Any(c => c.IsCode(id) && c.IsFacedown()) || v.OppHandCount < 2 ||
+                v.MyLp <= 4000 || v.OppMonsters.Any(c => c.IsFaceup() && !c.IsDisabled())) return false;
+            // A second set converts one Twin Twisters into a two-for-one on our board.
+            return v.BanishInstead || v.OppPublic.Any(c => c.IsCode(43898403)) || v.OppHandCount >= 4;
         }
 
         private IEnumerable<IdleCandidate> SetCandidates(IdleCmdData state, View view, BotStateHeader header)
@@ -512,6 +667,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 var card = settable.FirstOrDefault(candidate => candidate.IsCode(id));
                 if (card.ID == 0)
                     continue;
+
+                if (GenesysRoutes && ReserveDuplicate(view, id)) continue;
 
                 // Breakaway stays in hand while it may still be activated this turn (it cannot be activated the turn it is set).
                 if (id == Breakaway && !Used(Breakaway, 0) && IsMyTurn(header) && (DuelPhase)header.CurrentPhase == DuelPhase.Main1 && _wentFirst == false)
@@ -563,7 +720,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         private IEnumerable<IdleCandidate> PopperupCandidates(IdleCmdData state, View view, BotStateHeader header)
         {
-            if (!TryActivableFrom(state, PerformapalPopperup, CardLocation.Hand, -1, out var popperup))
+            if (view.BanishInstead || !TryActivableFrom(state, PerformapalPopperup, CardLocation.Hand, -1, out var popperup))
                 yield break;
 
             int lpLoss = (view.Hand.Count - 1) * 1000; // hand after resolving = hand before - Popperup (sent and drawn cancel out)
@@ -586,6 +743,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         private IdleCmdResponse LeaveMainPhase(IdleCmdData state, View view, BotStateHeader header)
         {
+            if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
+                return move;
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1)
             {
                 bool anyAttack = view.MyMonsters.Any(card => card.IsFaceup() && card.IsAttack() && card.Attack > 0);

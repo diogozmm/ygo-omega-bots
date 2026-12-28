@@ -15,6 +15,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         /// <summary>Minimum gain over stopping for the bot to commit another card this turn.</summary>
         private const double ContinueMargin = 0.15;
 
+        private readonly Planning.PositionPlanner _positions = new();
+        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing) =>
+            _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
+                (a, target) => TradeScore(a, target, view), (card, board) =>
+                board.Any(other => other.IsFaceup() && !card.CurrentCoordinates.Equals(other.CurrentCoordinates) &&
+                    (card.IsCode(Enlisted) || other.IsCode(Enlisted)) && view.MyExtra.Any(id => Level(id) > 2 &&
+                        Level(id) == Level(card.ID) + Level(other.ID) && Level(card.ID) > 0 && Level(other.ID) > 0)),
+                reason => Log(header, "POSITION", reason), finishing);
+
         public override async Task<IdleCmdResponse> OnIdleCmdAsync(DecisionContext<IdleCmdData> context, CancellationToken ct = default)
         {
             var header = context.Header;
@@ -24,6 +33,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
             var view = await BeginDecisionAsync(context, ct);
             var state = context.StateData;
+            if (_tracker.ObserveProgress(header.CurrentTurn, view.OppLp, view.MyMonsters))
+                Log(header, "RECOVERY", $"Stalled turns {_tracker.StalledTurns}, board lost {_tracker.Rebuilding}. Reassessing development.");
             int lethalDamage = Planning.BattleDamage.MainPhaseLethal(header, state, view.MyMonsters,
                 view.OppMonsters, view.OppLp, (a, t) => TradeScore(a, t, view));
             if (lethalDamage > 0)
@@ -40,6 +51,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             _intent = new Intent();
             _respondingWith = 0;
 
+            if (_idleActions < MaxIdleActionsPerTurn && PositionAction(state, view, header, false) is { } setup)
+                return setup;
             if (++_idleActions > MaxIdleActionsPerTurn)
             {
                 Log(header, "SAFETY", "Idle action cap reached, leaving the Main Phase.");
@@ -68,7 +81,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     first = robust.Line.Steps[0];
                     lineValue = robust.RobustValue;
                 }
-                if (first == null || lineValue - plan.StopScore <= ContinueMargin)
+                if (first == null || lineValue - plan.StopScore <= ContinueMargin * (1 - _tracker.Recovery / 3.0))
                 {
                     LogStop(plan, view, header);
                     break;
@@ -413,6 +426,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private IdleCmdResponse LeaveMainPhase(IdleCmdData state, View view, BotStateHeader header)
         {
+            if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
+                return move;
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1)
             {
                 bool anyAttacker = view.MyMonsters.Any(card => card.IsFaceup() && card.IsAttack() && card.Attack > 0);

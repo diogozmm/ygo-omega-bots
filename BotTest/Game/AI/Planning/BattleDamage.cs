@@ -46,7 +46,7 @@ public static class BattleDamage
     internal static DynamicCard EmergencySet(IEnumerable<DynamicCard>? legal, IReadOnlyList<DynamicCard> hand,
         IEnumerable<DynamicCard> opponents, IEnumerable<DynamicCard> defenders, int lp)
     {
-        var attacks = opponents.Where(c => c.IsFaceup() && c.IsAttack()).Select(DefensiveSimulator.Enemy).ToArray();
+        var attacks = DefensiveSimulator.NextHits(opponents).ToArray();
         var board = defenders.Select(DefensiveSimulator.Ally).ToArray();
         int risk = DefensiveSimulator.Incoming(attacks, board);
         if (lp <= 0 || risk < lp / 2.0) return default;

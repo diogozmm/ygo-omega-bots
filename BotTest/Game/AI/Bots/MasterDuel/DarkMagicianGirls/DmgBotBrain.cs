@@ -105,6 +105,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
         private sealed class View
         {
             public List<DynamicCard> Hand = new();
+            public int[] MyExtra = Array.Empty<int>();
             public List<DynamicCard> MyMonsters = new();
             public List<DynamicCard> MySpells = new();
             public List<DynamicCard> MyGrave = new();
@@ -145,6 +146,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                 OppGrave = await field.GetCardsInLocation(CardLocation.Grave, 1),
                 OppBanished = (await field.GetCardsInLocation(CardLocation.Removed, 1)).Select(Mask).ToList(),
                 OppHandCount = info.EnemySide.Hand?.Length ?? 0,
+                MyExtra = info.OwnSide.Extra ?? Array.Empty<int>(),
                 UnderAttack = info.OwnSide.UnderAttack,
                 Defender = info.OwnSide.HasBattlingMonster ? info.OwnSide.BattlingMonster : default,
                 Attacker = info.EnemySide.HasBattlingMonster ? Mask(info.EnemySide.BattlingMonster) : default,
@@ -256,6 +258,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             _archetypeEvidence.Clear();
             _opponentCardsSeen.Clear();
             _lastOppFieldSlots = new Dictionary<string, int>();
+            _positions.Reset();
             _tracker.Reset();
             _opponentModel.Reset();
             _turn = -1;

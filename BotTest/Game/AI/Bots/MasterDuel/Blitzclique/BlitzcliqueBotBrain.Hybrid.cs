@@ -12,17 +12,22 @@ public sealed partial class BlitzcliqueBotBrain
     internal const int Karmael = 77675029;
     private int _extraTarget;
 
-    internal static IList<byte>? SynchroMaterials(SelectSumData request, int target)
+    internal static IList<byte>? SynchroMaterials(SelectSumData request, int target, int[]? planned = null)
     {
         var cards = request.SelectableCards ?? Array.Empty<DynamicCard>();
-        if (!ExtraBoss(target) || cards.Length > 12 || !request.MustBeExactValue ||
-            request.MandatoryCards?.Length > 0) return null;
+        if (!ExtraBoss(target) || cards.Length > 12 || !request.MustBeExactValue) return null;
+        var required = request.MandatoryCards ?? Array.Empty<DynamicCard>();
+        if (required.Any(m => !cards.Any(c => c.ID == m.ID && c.CurrentCoordinates.Equals(m.CurrentCoordinates)))) return null;
         List<byte>? best = null;
         double bestCost = double.MaxValue;
         for (int size = Math.Max(1, request.Minimum); size <= Math.Min(request.Maximum, cards.Length); size++)
         foreach (var group in Enumerable.Range(0, cards.Length).GetCombinations(size))
         {
             var picked = group.ToList();
+            var groupCards = picked.Select(i => cards[i]).ToArray();
+            if (required.Any(m => !groupCards.Any(c => c.ID == m.ID && c.CurrentCoordinates.Equals(m.CurrentCoordinates)))) continue;
+            var bodies = groupCards.Select(c => BlitzcliqueExtraRoutes.Body.From(c)).ToArray();
+            if (target == AngelechyEnlisted && bodies.Length != 2 || bodies.Count(c => c.Tuner) != 1 || target == Gymir && !bodies.Any(c => c.Water && c.Tuner)) continue;
             var sums = new HashSet<int> { 0 };
             double cost = 0;
             foreach (int i in picked)
@@ -33,6 +38,7 @@ public sealed partial class BlitzcliqueBotBrain
                     c.IsCode(WhiskerBlitzclique, Dingirsu, Gymir) ? 9 : c.IsCode(SurgeBlitzclique, Kamra) ? 4 : 2;
                 if (target == Archethys) cost -= 0.5;
             }
+            if (planned?.Length > 0 && groupCards.Select(c => c.ID).Order().SequenceEqual(planned.Order())) cost -= 50;
             if (!sums.Contains(request.Sum) || cost >= bestCost) continue;
             bestCost = cost;
             best = picked.Select(i => (byte)i).ToList();
@@ -80,11 +86,57 @@ public sealed partial class BlitzcliqueBotBrain
         v.Hand.Concat(v.MySpells).Count(c => c.IsCode(Alternator)) > 1 &&
         v.OppField.Any(c => DestroyScore(c, v, false) >= 1);
 
+    private bool _ogrePayment;
+    internal int RecoveryPressure => _tracker.Recovery;
+    internal bool ObserveRecovery(int turn, View view) =>
+        _tracker.ObserveProgress(turn, view.OppLp, view.MyMonsters);
+
+    private bool CanRecoverAlternator(View v) =>
+        !v.BanishInstead && !_searchLocked && !Used(Alternator, 2) && !ExosisterGraveTrigger(v) &&
+        new[] { HideoutCoulomb, Breakaway, Steppleader, Overvolt }.Any(id =>
+            RemainingInDeck(v, id) > 0 && !v.InHand(id) && !v.OnMyField(id));
+
+    // A duplicate or already spent Normal Spell can turn a stranded Kamra into a blocker.
+    // Compare projected damage before committing the spare card, without assuming a draw.
+    internal bool RebuildWithPair(View v, bool onField)
+    {
+        if (!GenesysRoutes || v.MyMonsters.Count != 0 || v.FreeMonsterZones <= 0 || !v.InHand(Kamra) ||
+            Used(Kamra, 0) || !v.InHand(PairBear) && !Used(PairBear, 0)) return false;
+        if (!onField && !Used(PairBear, 0) && v.Hand.Count(c => c.IsCode(PairBear)) < 2) return false;
+        var hits = Planning.DefensiveSimulator.NextHits(v.OppMonsters).ToArray();
+        int before = Planning.DefensiveSimulator.NextTurn(v.OppMonsters, v.MyMonsters);
+        int after = Planning.DefensiveSimulator.Incoming(hits, new[] { new Planning.DefensiveSimulator.Block(2000, true) });
+        return before > after || RecoveryPressure > 0 && before == 0;
+    }
+
     internal double KamraCost(DynamicCard c, View v)
     {
         // Both callers restrict costs to our own field before scoring.
-        if (c.IsCode(HideoutCoulomb)) return CoulombCost(v);
+        if (v.BanishInstead && c.IsCode(Alternator) && !v.OppField.Any()) return -8;
+        if (GenesysRoutes && c.IsCode(Prison) && c.IsFacedown() && !Used(Prison, 1) && !_handOnly && RemainingInDeck(v, Kamra) > 0)
+            return 14;
+        if (GenesysRoutes && c.IsCode(Alternator) && c.IsFaceup() && !v.BanishInstead &&
+            v.MyMonsters.Count == 0 && CanRecoverAlternator(v))
+        {
+            // The trap payment removes a card immediately and can search again from the grave.
+            double removal = v.OppField.Select(t => DestroyScore(t, v, false)).DefaultIfEmpty(0).Max();
+            bool liveSearch = !Used(Alternator, 1) && AlternatorFodder(v).Any(x => !x.IsCode(WhiskerBlitzclique));
+            if ((removal >= 1 || RecoveryPressure >= 2) && (!liveSearch || RecoveryPressure >= 2))
+                return Math.Min(11, 4 + RecoveryPressure + removal * 0.6);
+        }
+        if (GenesysRoutes && c.IsCode(GhostOgre) && (_ogrePayment || RecoveryPressure >= 2) &&
+            !_searchLocked && v.MyMonsters.Count == 1 && !v.OppMonsters.Any()) return 5;
+        if (c.IsCode(HideoutCoulomb))
+        {
+            double cost = CoulombCost(v);
+            if (GenesysRoutes && cost < 0 && RecoveryPressure >= 2 && v.MyMonsters.Count == 0 &&
+                !v.BanishInstead && Used(HideoutCoulomb, 1) && !Used(HideoutCoulomb, 2) &&
+                !ExosisterGraveTrigger(v) && v.InHand(Overvolt) && !Used(Overvolt, 0) &&
+                v.OppField.Any(t => t.IsFaceup() && DestroyScore(t, v, true) >= 1)) return 2;
+            return cost;
+        }
         if (c.IsCode(Alternator) && c.IsFacedown() && SpareAlternator(v)) return 8;
+        if (c.IsCode(PairBear) && c.IsFacedown() && RebuildWithPair(v, true)) return 6;
         if (c.IsCode(Steppleader) && !Used(c.ID, 1)) return -10;
         return Fodder(c.ID, c.IsFacedown(), !_handOnly && RemainingInDeck(v, Kamra) > 0 && !Used(c.ID, 1), _searchLocked);
     }
@@ -94,15 +146,15 @@ public sealed partial class BlitzcliqueBotBrain
 
     internal static double ExtraScore(int id, bool monster, bool board, bool discard, bool arkTarget, bool locked) => id switch
     {
-        Dingirsu when board => 104,
-        Drastrius when monster => 97,
+        Dingirsu => board ? 114 : 87,
+        Drastrius => 132,
         SilentArk when arkTarget => 96,
         Shatranga when monster => 98,
         Packbit when monster && discard => 84,
         Brionac when board && discard => 83,
         CoralDragon when board && discard => 81,
-        Gymir => 77,
-        Archethys when !locked => 72,
+        Gymir => 116,
+        Archethys when !locked => 91,
         PrimaDonna => 42,
         AngelechyEnlisted when monster => 48,
         AlbaLenatus when monster => 70,
@@ -112,9 +164,19 @@ public sealed partial class BlitzcliqueBotBrain
     private IEnumerable<IdleCandidate> HybridActions(IdleCmdData state, View v, BotStateHeader header)
     {
         bool live = LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent);
+        bool swap = v.OppMonsters.Any(Planning.ChainResolution.CanSwap);
         bool monster = v.OppMonsters.Count > 0, board = v.OppField.Any();
         bool recruit = RemainingInDeck(v, Kamra) > 0 && !_handOnly;
         bool kamra = v.InHand(Kamra) && !Used(Kamra, 0);
+        if (GenesysRoutes && kamra && RecoveryPressure >= 2 && v.MyMonsters.Count == 0 &&
+            !_normalSummonUsed && !_searchLocked && !v.OppMonsters.Any() && !v.MyField.Any(c => KamraCost(c, v) > 0) &&
+            !v.InHand(Breakaway) && !v.InHand(Steppleader) && !v.OnMyField(Steppleader))
+        {
+            var tuner = (state.SummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c => c.IsCode(GhostOgre));
+            if (tuner.ID > 0 && !Used(Kamra, 0))
+                yield return new(43, $"Normal Summon {Name(tuner)}", "rebuild with Kamra, draw and 2000 ATK",
+                    () => { _ogrePayment = true; return NormalSummon(tuner); });
+        }
         bool armed = v.MySpells.Any(c => c.IsFacedown() && c.IsCode(Prison, Escape) && !Used(c.ID, 1));
         // A live Karmael can replace monster effects and Normal Spells, but not Breakaway.
         if (live && !_normalSummonUsed && v.InHand(Breakaway) && v.ThundersOnField == 0)
@@ -125,26 +187,24 @@ public sealed partial class BlitzcliqueBotBrain
                 yield return new(70, $"Normal Summon {Name(starter)}", "enable Breakaway without returning a graveyard card",
                     () => NormalSummon(starter));
         }
-        if (live && TryActivable(state, ForbiddenChalice, -1, out var chalice))
-            yield return new(125, "Chalice on Karmael", "negate the replacement before exposing the engine",
+        // Breakaway itself bypasses Karmael. Save Chalice if there is no vulnerable play to protect.
+        bool followUp = (state.ActivableCards ?? Array.Empty<DynamicCard>()).Any(c =>
+            c.IsCode(SurgeBlitzclique, GrainBlitzclique, WhiskerBlitzclique) && v.FreeMonsterZones > 0 ||
+            c.IsCode(Kamra) && v.FreeMonsterZones > 0 && v.MyField.Any(t => KamraCost(t, v) > 0) ||
+            c.IsCode(Overvolt, PairBear) || c.IsCode(Prison) && !_searchLocked && recruit) ||
+            OfferedExtra(state).Any(c => c.IsCode(Dingirsu, Shatranga, Brionac, CoralDragon, Packbit, SilentArk));
+        if (live && followUp && TryActivable(state, ForbiddenChalice, -1, out var chalice))
+            yield return new(swap ? 151 : 125, "Chalice on Karmael", "negate the replacement before exposing the engine",
                 () => Activate(chalice, ForbiddenChalice, -1, Pending.Interruption));
 
-        if (!_handOnly && !_normalSummonUsed && v.MyMonsters.Any(c => c.IsFaceup() && c.Level is 3 or 4))
-        {
-            var tuner = (state.SummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c => c.IsCode(GhostOgre));
-            bool route = v.MyMonsters.Any(c => c.IsFaceup() && !c.HasType(CardType.Tuner) && (c.Level == 3 && v.Extra.Any(i => i is Brionac or CoralDragon) ||
-                c.Level == 4 && v.Extra.Contains(PrimaDonna) && v.MyMonsters.Any(m => m.Level == 3 && !m.IsCode(GhostOgre)) && v.Extra.Contains(Shatranga)));
-            if (route && tuner.ID > 0 && board && v.Hand.Count > 1)
-                yield return new(56, $"Normal Summon {Name(tuner)}", "use Ogre as a Tuner for a live Synchro removal",
-                    () => NormalSummon(tuner));
-        }
+        foreach (var route in ExtraActions(state, v)) yield return route;
         if (monster && (state.SpecialSummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c =>
             c.IsCode(ThunderKing) && (c.CurrentCoordinates.Location & (int)CardLocation.Hand) != 0) is { ID: ThunderKing } kaiju)
         {
             bool answer = v.InHand(SurgeBlitzclique) && !Used(SurgeBlitzclique, 0) || (v.InHand(PairBear) || v.InHand(Overvolt))
                 || v.InHand(Breakaway) && v.ThundersOnField > 0;
             if (answer)
-                yield return new(live ? 122 : 88, "Thunder King tribute", "remove the boss before spending a monster effect",
+                yield return new(live || swap ? 132 : 88, "Thunder King tribute", "remove the boss before spending a monster effect",
                     () => { _pending = Pending.Kaiju; return kaiju.SpecialSummon(); });
         }
 
@@ -154,11 +214,18 @@ public sealed partial class BlitzcliqueBotBrain
                 !v.MyField.Any(c => KamraCost(c, v) >= 7) &&
                 !(recruit && state.SpellSetableCards!.Any(c => c.IsCode(Prison, Escape) && !Used(c.ID, 1))))
                 yield return new(100, "Set spare Alternator", "prepare trap removal with Kamra and keep Coulomb", () => set.SetSpellTrap());
+            if (set.IsCode(PairBear) && !armed && RebuildWithPair(v, false) &&
+                !v.MyField.Any(c => KamraCost(c, v) > 0) && !v.MySpells.Any(c => c.IsCode(PairBear)))
+                yield return new(58, "Set spare Pair Bear", "rebuild with Kamra using a redundant spell",
+                    () => set.SetSpellTrap());
             if (!set.IsCode(Prison, Escape)) continue;
+            bool preserveEscape = GenesysRoutes && kamra && recruit && !Used(Prison, 1) &&
+                (state.SpellSetableCards ?? Array.Empty<DynamicCard>()).Any(c => c.IsCode(Prison)) && v.InHand(Escape);
+            if (preserveEscape && set.IsCode(Escape) && !armed) continue;
             bool setup = !armed && recruit && !Used(set.ID, 1) &&
                 (kamra || v.InHand(GrainBlitzclique) && !Used(GrainBlitzclique, 0) && !v.OppSpells.Any());
             if (setup || set.IsCode(Escape) && (v.OnMyField(Kamra) || kamra))
-                yield return new(setup ? 99 : 35, set.IsCode(Prison) ? "Set Prison" : "Set Escape",
+                yield return new(setup ? (preserveEscape ? 115 : 99) : 35, set.IsCode(Prison) ? "Set Prison" : "Set Escape",
                     setup ? "prepare Unchained recruitment before the destruction" : "reserve removal for their turn", () => set.SetSpellTrap());
         }
         if (!_searchLocked && !Used(Prison, 0) && (recruit || RemainingInDeck(v, Escape) > 0) &&
@@ -166,7 +233,8 @@ public sealed partial class BlitzcliqueBotBrain
             yield return new(kamra ? 69 : 91, "Prison search", "find the missing Unchained piece",
                 () => Activate(prison, Prison, 0, Pending.PrisonSearch));
         if (kamra && v.FreeMonsterZones > 0 && v.MyField.Any(c => KamraCost(c, v) > 0) && TryActivableFrom(state, Kamra, CardLocation.Hand, -1, out var hand))
-            yield return new(armed || v.MyField.Any(c => KamraCost(c, v) >= 8) ? 101 : 65, "Kamra (hand)", "destroy spent cards or recruit a second Level 8",
+            yield return new(armed || v.MyField.Any(c => KamraCost(c, v) >= 8) ? 101 : 65, "Kamra (hand)", v.MySpells.Any(c => c.IsCode(Alternator) && c.IsFaceup() && KamraCost(c, v) > 0)
+                    ? "convert Alternator into removal and a graveyard search" : "destroy spent cards or recruit a second Level 8",
                 () => Activate(hand, Kamra, 0, Pending.KamraHand));
         if (v.OnMyField(Kamra) && v.OppMonsters.Count >= 2 && v.MyMonsters.Count <= 1 &&
             TryActivableFrom(state, Escape, CardLocation.SpellZone, -1, out var removal))
@@ -174,19 +242,9 @@ public sealed partial class BlitzcliqueBotBrain
                 () => Activate(removal, Escape, 0, Pending.EscapeDestroy));
         if (monster && !Used(PairBear, 0) && TryActivable(state, PairBear, -1, out var pair)
             && v.OppMonsters.Any(c => DestroyScore(c, v, false) > 1))
-            yield return new(v.OppMonsters.Any(c => c.IsCode(ThunderKing)) ? 106 : 62, "Pair Bear Scare!!",
+            yield return new(v.OppMonsters.Any(c => c.IsCode(ThunderKing)) ? 106 : swap ? 112 : 62, "Pair Bear Scare!!",
                 "remove a monster without consuming a Thunder starter", () => Activate(pair, PairBear, 0, Pending.PairRemoval));
 
-        // Omega supplies the legal summons after restrictions, including the Blitzclique hand-only lock.
-        foreach (var c in state.SpecialSummonableCards ?? Array.Empty<DynamicCard>())
-        {
-            if (!ExtraBoss(c.ID) || (c.CurrentCoordinates.Location & (int)CardLocation.Extra) == 0) continue;
-            double score = ExtraScore(c.ID, monster, board, v.Hand.Count > 0,
-                v.OppMonsters.Any(t => t.IsSpecialSummoned && t.IsAttack() && t.IsFaceup()), _searchLocked);
-            if (score <= 0) continue;
-            yield return new(score, $"Extra: {Name(c)}", "convert available materials into removal or protection",
-                () => { _extraTarget = c.ID; _pending = Pending.ExtraMaterial; return c.SpecialSummon(); });
-        }
         foreach (int id in new[] { Shatranga, AngelechyEnlisted, Brionac, CoralDragon, SilentArk })
             if (board && !Used(id, 0) && TryActivableFrom(state, id, CardLocation.MonsterZone, -1, out var effect))
                 yield return new(103, $"Effect: {Name(id)}", "clear their strongest legal target",

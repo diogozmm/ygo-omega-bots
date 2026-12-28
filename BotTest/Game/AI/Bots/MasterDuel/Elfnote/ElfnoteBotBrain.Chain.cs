@@ -144,7 +144,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             var interruptions = options.Where(o => o.Kind is OptionKind.Interruption or OptionKind.Sweep).ToList();
             if (interruptions.Count > 0 && opponentChained)
             {
-                var activator = FindActivator(view);
+                var activator = Planning.ChainResolution.Identify(FindActivator(view), interruptions.Select(o => o.Card),
+                    view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
                 // An unseen / unknown activation that Ash can answer touches the Deck: engine access (shared rule).
@@ -163,9 +164,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                 {
                     double threshold = ResponseThreshold(view, header, threat, out string thresholdWhy);
                     var best = interruptions
-                        .Select(o => new { Option = o, Fit = InterruptionFit(o, activator, view, header) })
-                        .Where(x => x.Fit > 0)
-                        .OrderByDescending(x => x.Fit)
+                        .Select(o => new { Option = o, Fit = InterruptionFit(o, activator, view, header),
+                        Line = Planning.ChainResolution.Evaluate(activator, o.Card, view.OppMonsters, view.OppGrave.Count) })
+                        .Where(x => x.Fit > 0 && x.Line.Useful)
+                        .OrderByDescending(x => x.Fit + x.Line.Adjustment)
                         .ThenBy(x => x.Option.Cost)
                         .FirstOrDefault();
                     if (best != null && threat - best.Option.Cost >= threshold)
@@ -174,7 +176,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                         _responsesThisTurn++;
                         _respondingWith = OwnId(best.Option.Card);
                         _intent = new Intent { Label = best.Option.Label };
-                        Log(header, "RESPOND", $"{best.Option.Label} on {activatorName}: threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                        Log(header, "RESPOND", $"{best.Option.Label} on {activatorName} ({best.Line.Reason}): threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                        _tracker.Aim(_respondingWith, activator);
                         return best.Option.Index;
                     }
                     if (best != null)

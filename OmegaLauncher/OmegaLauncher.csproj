@@ -5,4 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../BotTest/Web/InstalledBuild.cs" Link="InstalledBuild.cs" />
+  </ItemGroup>
 </Project>

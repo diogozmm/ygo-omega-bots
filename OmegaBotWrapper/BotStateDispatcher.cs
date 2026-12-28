@@ -83,9 +83,11 @@ namespace OmegaBotWrapper
                 _attackedZones.Clear();
             }
             BotResponseValidator.RepairStaleAttackers(ref battleState.CurrentStateData, _lastAttackers, _attackedZones, _bot.BotID);
+            int originalCount = battleState.CurrentStateData.ActivableCards?.Length ?? 0;
+            BotResponseValidator.SanitizeBattleCmd(ref battleState.CurrentStateData, _bot.BotID);
             var battleResponse = BotResponseValidator.ValidateBattleCmd(
                 await _bot.OnBattleCmdAction(battleState.CurrentStateData),
-                battleState.CurrentStateData, _bot.BotID);
+                battleState.CurrentStateData, _bot.BotID, originalCount);
             BotLogger.Log(_bot.BotID, "BattleCmd", $"Response -> Action={battleResponse.Action}({(int)battleResponse.Action}) Index={battleResponse.Index}");
             var attackers = battleState.CurrentStateData.AttackableCards ?? Array.Empty<DynamicCard>();
             _lastAttackers = attackers;

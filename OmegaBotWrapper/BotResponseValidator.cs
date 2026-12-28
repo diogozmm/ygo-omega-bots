@@ -12,33 +12,106 @@ namespace OmegaBotWrapper
     {
         // ---- SelectBattleCmd -----------------------------------------------
 
-        /// <summary>
-        /// Validates a BattleCmd response.
-        /// Fallback: ToEndPhase (never risks sending an invalid attacker index).
-        /// </summary>
-        public static BattleCmdResponse ValidateBattleCmd(BattleCmdResponse response, BattleCmdData state, int botId)
+        private static int AttackIndex(DynamicCard c) =>
+            c.ActionIndex is { Length: > 1 } ? c.ActionIndex[(int)BattleAction.Attack] : -1;
+
+        // Rebuild from this prompt only. Omega can retain Main Phase entries on the same card.
+        public static void SanitizeBattleCmd(ref BattleCmdData state, int botId)
         {
-            int actionVal = (int)response.Action;
-            if (actionVal < 0 || actionVal > 3)
+            var cards = state.ActivableCards ?? Array.Empty<DynamicCard>();
+            var descriptions = state.ActivableDescriptions ?? Array.Empty<int>();
+            int count = descriptions.Length > 0 ? descriptions.Length : cards.Length;
+            var clean = new List<DynamicCard>();
+            foreach (var original in cards)
             {
-                BotLogger.Warn(botId, $"[SelectBattleCmd] Invalid Action={actionVal}, expected 0-3. Falling back to ToEndPhase.");
-                return BattleAction.ToEndPhase;
+                var card = original;
+                var entries = original.ActionActivateIndex ?? Array.Empty<ActivationCardIndex>();
+                var valid = entries.Where(x => IsOwnEntry(original, x, count, descriptions)).Distinct().ToList();
+                // With exactly one card and one action, the wire index is necessarily zero.
+                if (valid.Count == 0 && cards.Length == 1 && count == 1)
+                {
+                    var only = new ActivationCardIndex { ActionIndex = 0, ActionDescription = descriptions.FirstOrDefault() };
+                    if (IsOwnEntry(original, only, count, descriptions)) valid.Add(only);
+                }
+                if (valid.Count == 0 && descriptions.Length > 0)
+                {
+                    // A unique effect owner can recover a displaced index, never guess between copies.
+                    foreach (var old in entries.Where(x => x.ActionDescription >= SystemStringLimit))
+                    {
+                        int owner = old.ActionDescription >> 4;
+                        if (cards.Count(c => c.ID == owner || c.Alias == owner) != 1 ||
+                            descriptions.Count(d => d == old.ActionDescription) != 1) continue;
+                        var mapped = old;
+                        mapped.ActionIndex = Array.IndexOf(descriptions, old.ActionDescription);
+                        if (IsOwnEntry(card, mapped, count, descriptions)) valid.Add(mapped);
+                    }
+                }
+                BotLogger.Log(botId, "BattleCmd", $"ID={card.ID} activations [{string.Join(",", entries.Select(x => $"{x.ActionIndex}/{x.ActionDescription}"))}] -> [{string.Join(",", valid.Select(x => $"{x.ActionIndex}/{x.ActionDescription}"))}]");
+                if (valid.Count == 0) continue;
+                card.ActionActivateIndex = valid.ToArray();
+                clean.Add(card);
             }
-
-            if (response.Action == BattleAction.Attack &&
-                (state.AttackableCards == null || state.AttackableCards.Length == 0))
+            // Two different cards claiming the same generic wire index cannot both own it.
+            var conflicts = clean.SelectMany(c => c.ActionActivateIndex.Select(e => e.ActionIndex).Distinct())
+                .GroupBy(i => i).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            if (conflicts.Count > 0)
             {
-                BotLogger.Warn(botId, $"[SelectBattleCmd] Attack chosen but AttackableCards is empty. Falling back to ToEndPhase.");
-                return BattleAction.ToEndPhase;
+                BotLogger.Warn(botId, $"[SelectBattleCmd] Ambiguous activation indexes: {string.Join(",", conflicts)}");
+                for (int i = 0; i < clean.Count; i++)
+                {
+                    var card = clean[i];
+                    card.ActionActivateIndex = card.ActionActivateIndex.Where(e => !conflicts.Contains(e.ActionIndex)).ToArray();
+                    clean[i] = card;
+                }
             }
-
-            if (response.Action == BattleAction.ToMainPhaseTwo && !state.CanMainPhaseTwo)
+            state.ActivableCards = clean.Where(c => c.ActionActivateIndex.Length > 0).ToArray();
+            var attackers = state.AttackableCards ?? Array.Empty<DynamicCard>();
+            var known = attackers.GroupBy(AttackIndex).Where(g => g.Key >= 0 && g.Key < attackers.Length &&
+                g.Count() == 1).Select(g => g.Key).ToHashSet();
+            var missing = new Queue<int>(Enumerable.Range(0, attackers.Length).Where(i => !known.Contains(i)));
+            for (int i = 0; i < attackers.Length; i++)
             {
-                BotLogger.Warn(botId, $"[SelectBattleCmd] ToMainPhaseTwo chosen but CanMainPhaseTwo=false. Falling back to ToEndPhase.");
-                return BattleAction.ToEndPhase;
+                int current = AttackIndex(attackers[i]);
+                if (known.Contains(current)) continue;
+                var indices = attackers[i].ActionIndex?.ToArray() ?? Array.Empty<int>();
+                if (indices.Length < 2) Array.Resize(ref indices, 2);
+                // Preserve every unambiguous index; assign remaining slots in prompt order.
+                int repaired = missing.Dequeue();
+                indices[(int)BattleAction.Attack] = repaired;
+                attackers[i].ActionIndex = indices;
+                BotLogger.Warn(botId, $"[SelectBattleCmd] ID={attackers[i].ID} attack {current} -> {repaired}");
             }
+            state.AttackableCards = attackers;
+        }
 
-            return response;
+        public static BattleCmdResponse ValidateBattleCmd(BattleCmdResponse response, BattleCmdData state, int botId, int? originalCount = null)
+        {
+            var attackers = state.AttackableCards ?? Array.Empty<DynamicCard>();
+            var cards = state.ActivableCards ?? Array.Empty<DynamicCard>();
+            var descriptions = state.ActivableDescriptions ?? Array.Empty<int>();
+            int count = descriptions.Length > 0 ? descriptions.Length : originalCount ?? cards.Length;
+            bool legal = response.Action switch
+            {
+                BattleAction.Activate => cards.Count(c => c.ActionActivateIndex?.Any(e =>
+                    e.ActionIndex == response.Index && IsOwnEntry(c, e, count, descriptions)) == true) == 1,
+                BattleAction.Attack => response.Index < attackers.Length && attackers.Count(c => AttackIndex(c) == response.Index) == 1,
+                BattleAction.ToMainPhaseTwo => state.CanMainPhaseTwo,
+                BattleAction.ToEndPhase => state.CanEndPhase,
+                _ => false
+            };
+            if (legal) return response;
+            BotLogger.Warn(botId, $"[SelectBattleCmd] Rejected {response.Action} index {response.Index}. Choosing a legal alternative.");
+            var safe = attackers.Where(c => !c.Attacked && c.CanDirectAttack && c.Attack > 0 &&
+                AttackIndex(c) >= 0 && AttackIndex(c) < attackers.Length &&
+                attackers.Count(other => AttackIndex(other) == AttackIndex(c)) == 1).OrderByDescending(c => c.Attack).FirstOrDefault();
+            if (safe.ID > 0) return safe.DeclareAttack();
+            if (state.CanMainPhaseTwo) return BattleAction.ToMainPhaseTwo;
+            if (state.CanEndPhase) return BattleAction.ToEndPhase;
+            if (attackers.Length > 0) return (BattleAction.Attack, 0);
+            foreach (var card in cards)
+                foreach (var entry in card.ActionActivateIndex ?? Array.Empty<ActivationCardIndex>())
+                    if (IsOwnEntry(card, entry, count, descriptions)) return (BattleAction.Activate, (ushort)entry.ActionIndex);
+            return BattleAction.ToEndPhase;
         }
 
         // ---- SelectIdleCmd ------------------------------------------------
@@ -205,7 +278,8 @@ namespace OmegaBotWrapper
 
             var indexes = new HashSet<int>();
             foreach (var card in list ?? Array.Empty<DynamicCard>())
-                if (card.ActionIndex != null && card.ActionIndex.Length > (int)action && card.ActionIndex[(int)action] >= 0)
+                if (card.ActionIndex != null && card.ActionIndex.Length > (int)action && card.ActionIndex[(int)action] >= 0 &&
+                    (action != MainAction.Repos || BotActionUtilities.ValidRepos(card, list!)))
                     indexes.Add(card.ActionIndex[(int)action]);
             return indexes;
         }

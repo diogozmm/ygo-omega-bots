@@ -68,7 +68,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 case Kamra when !inHand:
                 case Prison or Escape when !onField:
                 case Escape when onField:
-                case Dingirsu or Drastrius or Archethys or Packbit or CoralDragon or Gymir or PrimaDonna or AlbaLenatus:
+                case AngelechyEnlisted or Dingirsu or Drastrius or Archethys or Packbit or CoralDragon or Gymir or PrimaDonna or AlbaLenatus:
                     return Make(OptionKind.OwnValue, 0, Name(id));
                 case CrackleBlitzclique when inHand:
                     return Make(OptionKind.Interruption, 0.8, "Crackle (destroy the activating monster + Special Summon)");
@@ -120,6 +120,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             return Make(OptionKind.Ignore, 99, Name(card));
         }
 
+        internal bool SafeEndEffect(View view, DynamicCard card)
+        {
+            if (!LiveKarmael(view.OppMonsters, view.OppGrave.Count, _karmaelSpent)) return true;
+            if (card.IsCode(WhiskerBlitzclique)) return false;
+            return Planning.ChainResolution.Evaluate(default, card, view.OppMonsters,
+                view.OppGrave.Count, _karmaelSpent).Useful;
+        }
+
         private async Task<int> DecideChainAsync(List<ChainOption> options, View view, BotStateHeader header, bool forced)
         {
             if (options.Count == 0)
@@ -132,13 +140,26 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             var interruptions = options.Where(option => option.Kind == OptionKind.Interruption).ToList();
             if (interruptions.Count > 0 && opponentChained)
             {
-                var activator = FindActivator(view);
+                var activator = Planning.ChainResolution.Identify(FindActivator(view), interruptions.Select(o => o.Card),
+                    view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Name(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
                 // Omega offers Ash only when the activation adds, summons or sends from the Deck: that is engine
                 // access even when we cannot see the card (seen live: both Ash held through Labrynth's turn-1
                 // Ashtrashen / Mikumari searches as "activation not visible").
                 bool activatorKnown = activator.ID > 0 && OpponentKnowledge.TryGet(activator.Alias != 0 ? activator.Alias : activator.ID, out _);
+                if (GenesysRoutes && activator.ID == 0 && interruptions.Any(o => o.Card.IsCode(CrackleBlitzclique)))
+                {
+                    // Crackle is only offered against a monster effect on their field.
+                    // Bound its value without naming a target for Chalice or Breakaway.
+                    var possible = view.OppMonsters.Where(c => c.IsFaceup() && c.HasType(CardType.Effect)).ToArray();
+                    if (possible.Length > 0 && possible.All(c => !Planning.ChainResolution.CanSwap(c) &&
+                        DestroyScore(c, view, false) >= 4))
+                    {
+                        threat = Math.Max(threat, Math.Min(7, possible.Min(c => ThreatOf(c, view))));
+                        why += ", Crackle confirms a field effect, all possible sources are valuable";
+                    }
+                }
                 bool ashOffered = interruptions.Any(option => option.Card.IsCode(AshBlossom));
                 double floored = DeckAccessFloor(threat, activatorKnown, ashOffered);
                 if (floored > threat)
@@ -157,12 +178,27 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 else
                 {
                     double threshold = ResponseThreshold(view, header, threat, alreadyAnswering, out string thresholdWhy);
-                    var best = interruptions
-                        .Select(option => new { Option = option, Fit = InterruptionFit(option, activator, view, header) })
-                        .Where(x => x.Fit > 0)
-                        .OrderBy(x => x.Option.Cost - x.Fit)
+                    bool combat = opponentTurn && (DuelPhase)header.CurrentPhase is DuelPhase.Draw or DuelPhase.Standby or DuelPhase.Main1 or DuelPhase.BattleStep;
+                    int before = combat ? DamageAfter(view, activator, 0) : 0;
+                    var lines = interruptions.Select(option => new
+                    {
+                        Option = option,
+                        Fit = InterruptionFit(option, activator, view, header),
+                        Damage = combat ? DamageAfter(view, activator, option.Card.ID, option.Card.IsCode(WhiskerBlitzclique) && option.Description != Key(WhiskerBlitzclique, 1)) : 0,
+                        Line = Planning.ChainResolution.Evaluate(activator, option.Card, view.OppMonsters, view.OppGrave.Count, _karmaelSpent)
+                    }).ToList();
+                    var best = lines.Where(x => x.Fit > 0 && x.Line.Useful)
+                        .OrderBy(x => x.Option.Cost - x.Fit - x.Line.Adjustment - SurvivalBonus(before, x.Damage, view.MyLp))
                         .FirstOrDefault();
 
+                    if (best == null)
+                        foreach (var response in lines.Where(x => !x.Line.Useful))
+                            Log(header, "HOLD", $"{response.Option.Label} against {activatorName}: {response.Line.Reason}.");
+                    if (best != null && combat && before >= view.MyLp && view.MyLp > 0)
+                    {
+                        Log(header, "DAMAGE", $"Visible pressure {before} → {best.Damage} after {best.Option.Label}, LP {view.MyLp}.");
+                        if (best.Damage < view.MyLp) { threshold = Math.Min(threshold, 0); thresholdWhy += ", avoids visible lethal"; }
+                    }
                     if (best != null && threat - best.Option.Cost >= threshold)
                     {
                         _answeredActivations.Add(activationKey);
@@ -170,7 +206,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                         _pending = Pending.Interruption;
                         _pendingCard = best.Option.Card.ID;
                         MarkInterruptionUsed(best.Option);
-                        Log(header, "RESPOND", $"{best.Option.Label} on {activatorName}: threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                        Log(header, "RESPOND", $"{best.Option.Label} on {activatorName} ({best.Line.Reason}): threat {threat:0.0} ({why}) - cost {best.Option.Cost:0.0} = {threat - best.Option.Cost:0.0} >= threshold {threshold:0.0} ({thresholdWhy}).");
+                        if (_pendingCard is ForbiddenChalice or InfiniteImpermanence or MysticalSpaceTyphoon or Typhoon or Breakaway)
+                            _tracker.Aim(_pendingCard, activator);
                         return best.Option.Index;
                     }
 
@@ -180,8 +218,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             }
 
             // 2. Our own triggers and recursion.
+            bool endWindow = GenesysRoutes && opponentTurn && (DuelPhase)header.CurrentPhase == DuelPhase.End;
+            bool SafeToVolunteer(ChainOption option) => !endWindow || SafeEndEffect(view, option.Card);
             var ownBest = options
-                .Where(option => option.Kind == OptionKind.OwnValue)
+                .Where(option => option.Kind == OptionKind.OwnValue && SafeToVolunteer(option))
                 .Select(option => (Option: option, Value: OwnEffectValue(option, view, header, out string reason), Reason: reason))
                 .Where(x => x.Value > 0)
                 .OrderByDescending(x => x.Value)
@@ -196,10 +236,19 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             // 3. Free value at a quiet moment (opponent's End Phase, or our Main Phase when nothing is chained).
             var phase = (DuelPhase)header.CurrentPhase;
             // Our own Main Phase is planned by the IdleCmd logic, never from a chain window.
+            if (opponentTurn && !opponentChained && phase is DuelPhase.Draw or DuelPhase.Standby or DuelPhase.Main1 &&
+                StarterlessSearch(view) && options.FirstOrDefault(o => o.Kind == OptionKind.FreeValue &&
+                    o.Card.IsCode(Alternator) && o.Card.IsFaceup() &&
+                    (o.Card.CurrentCoordinates.Location & (int)CardLocation.SpellZone) != 0) is { } early)
+            {
+                SetPendingForOwn(early);
+                Log(header, "VALUE", "Alternator before their combo: find Crackle for the empty board.");
+                return early.Index;
+            }
             bool quiet = !opponentChained && opponentTurn && phase == DuelPhase.End;
             if (quiet)
             {
-                foreach (var option in options.Where(option => option.Kind == OptionKind.FreeValue))
+                foreach (var option in options.Where(option => option.Kind == OptionKind.FreeValue && SafeToVolunteer(option)))
                 {
                     double value = FreeValue(option, view, header, out string reason);
                     if (value > 0)
@@ -215,6 +264,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     (option.Card.CurrentCoordinates.Location & (byte)CardLocation.Hand) != 0);
                 if (whisker != null && opponentTurn && view.OppField.Any(card => DestroyScore(card, view, false) >= 4))
                 {
+                    // Spending the opponent’s once-per-turn answer in End Phase does not clear it for our turn.
+                    if (!SafeEndEffect(view, whisker.Card))
+                    {
+                        Log(header, "HOLD", "Keep Whisker: Karmael can replace it and refresh next turn.");
+                        return forced ? 0 : -1;
+                    }
                     _pending = Pending.WhiskerSummon;
                     MarkUsed(WhiskerBlitzclique, 0);
                     Log(header, "VALUE", "Whisker at the opponent's End Phase: Special Summon Thunders and destroy their best cards before our turn.");
@@ -256,6 +311,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 reasons.Add("activation not visible");
             }
 
+            if (id == Cyclone)
+            {
+                threat = CycloneThreat(activator, view);
+                reasons.Add("Cosmic Cyclone: evaluate the threatened back row");
+            }
             switch (_matchup)
             {
                 case Matchup.Lunalight:
@@ -314,10 +374,23 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 + view.MySpells.Count(card => card.IsCode(InfiniteImpermanence) || card.IsCode(DominusPurge) || card.IsCode(Breakaway) ||
                     card.IsCode(ForbiddenChalice) || card.IsCode(SpellTrapRemoval))
                 + view.MyMonsters.Count(card => card.IsCode(WhiskerBlitzclique));
-            return ResponseThresholdFor(_responsesThisTurn, alreadyAnswering, interruptionsLeft, threat, IsOpponentTurn(header), view.OppHandCount, out why);
+            double threshold = ResponseThresholdFor(_responsesThisTurn, alreadyAnswering, interruptionsLeft, threat,
+                IsOpponentTurn(header), view.OppHandCount, out why);
+            int pressure = Planning.DefensiveSimulator.Visible(view.OppMonsters, view.MyMonsters);
+            if (!alreadyAnswering && IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStep
+                && EmergencyThreshold(threshold, pressure, view.MyLp) < threshold)
+            {
+                why += ", protect against lethal before the next summon";
+                return EmergencyThreshold(threshold, pressure, view.MyLp);
+            }
+            return threshold;
         }
 
         /// <summary>Net threat (threat - cost) an activation needs before we spend an interruption on it.</summary>
+        internal static double EmergencyThreshold(double threshold, int pressure, int lp) =>
+            lp > 0 && pressure > 0 && pressure + 2500 >= lp
+                ? Math.Min(threshold, pressure >= lp ? 1 : 2.5) : threshold;
+
         internal static double ResponseThresholdFor(int responsesThisTurn, bool alreadyAnswering, int interruptionsLeft, double threat,
             bool opponentTurn, int opponentHand, out string why)
         {
@@ -345,6 +418,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             switch (option.Card.ID)
             {
+                case GhostOgre or DrollAndLockBird or SkullMeister when view.BanishInstead:
+                    return 0;
                 case CrackleBlitzclique:
                     return view.FreeMonsterZones > 0 || activatorIsFieldMonster ? 1.0 : 0; // also builds our board
                 case WhiskerBlitzclique when option.Description == Key(WhiskerBlitzclique, 1):
@@ -356,7 +431,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                         view.OppMonsters.Any(card => card.IsFaceup() && card.HasType(CardType.Effect) && ThreatOf(card, view) >= 6));
                 case Breakaway:
                     bool canBounce = view.MyMonsters.Any(card => card.IsFaceup() && card.HasRace(CardRace.Thunder));
-                    return canBounce ? 0.5 : 0;
+                    return canBounce && DestroyScore(activator, view, true) > 0.1 ? 0.5 : 0;
                 case DrollAndLockBird:
                     return IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 ? 0.7 : 0;
                 case ForbiddenChalice:
@@ -433,7 +508,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                         && (OpponentChained(header) || IsOpponentTurn(header) && view.OppMonsters.Count >= 2) ? 8 : 0,
                     Kamra => view.OppMonsters.Count > 0 && (view.OppMonsters.Count >= view.MyMonsters.Count ||
                         Planning.DefensiveSimulator.Visible(view.OppMonsters, view.MyMonsters) >= view.MyLp) ? 9 : 0,
-                    Dingirsu => view.OppField.Any() ? 10 : 0,
+                    AngelechyEnlisted => view.Extra.Contains(Shatranga) && !_handOnly ? 9 : 0,
+                    Dingirsu => view.OppField.Any() || view.OnMyField(Dingirsu) && IsOpponentTurn(header) ? 10 : 0,
                     Drastrius => enemy || OpponentChained(header) ? 9 : 0,
                     Packbit => enemy && view.Hand.Count > 0 ? 8 : 0,
                     Gymir => OpponentChained(header) ? 9 : 0,
@@ -487,6 +563,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 case GrainBlitzclique:
                     reason = "search Coulomb / a Blitzclique Spell";
                     return _searchLocked ? 0 : 5.5;
+                case CrackleBlitzclique when view.BanishInstead:
+                    reason = "Dimension Shifter prevents graveyard setup";
+                    return 0;
                 case CrackleBlitzclique:
                     reason = "send a Blitzclique Spell/Trap to the GY (sets up its GY effect)";
                     return 5;
@@ -514,6 +593,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     reason = dead >= 2 ? $"shuffle 2 of {dead} low-value hand cards, draw 2" : "fewer than 2 low-value cards in hand, keep the hand";
                     return dead >= 2 ? 5 : 0;
                 }
+                case WhiskerBlitzclique when (location & CardLocation.MonsterZone) != 0:
+                    reason = "optional Whisker destruction";
+                    return view.OppField.Any(c => DestroyScore(c, view, false) >= 1) ? 6 : 0;
                 case WhiskerBlitzclique:
                     reason = "Whisker's quick summon is decided by the Main Phase logic on our turn";
                     return 0;
@@ -569,6 +651,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 effect = 1;
             if (id == HideoutCoulomb && (option.Card.CurrentCoordinates.Location & (int)CardLocation.Grave) != 0)
                 effect = 2;
+            if (id == Alternator && option.Kind == OptionKind.FreeValue)
+                effect = (option.Card.CurrentCoordinates.Location & (int)CardLocation.Grave) != 0 ? 2 : 1;
             if (id == Kamra) effect = 1;
             MarkUsed(id, effect);
             _pendingCard = id;

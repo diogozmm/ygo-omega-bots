@@ -80,6 +80,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         private double CoulombCost(View v)
         {
+            if (v.BanishInstead && !v.InHand(HideoutCoulomb)) return -10;
             if (!Used(HideoutCoulomb, 1) && !_searchLocked) return -10;
             int boosted = v.MyMonsters.Count(c => c.IsFaceup() && c.Attack >= c.BaseAttack + 500);
             bool spare = v.InHand(HideoutCoulomb);
@@ -101,7 +102,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 if (OpponentKnowledge.IndestructibleByEffects(card, view.OppMonsters, view.OppSpells))
                     return 0.05; // legal target, but it will not be destroyed
 
-                double score = ThreatOf(card, view);
+                double score = ThreatOf(card, view) + Planning.DefensiveSimulator.RemovalGain(card, view.OppMonsters, view.MyMonsters, view.MyLp, _karmaelSpent || view.OppGrave.Count == 0);
+                if (targeting && Planning.ChainResolution.CanSwap(card)) score *= 0.25;
                 if (targeting && card.ID > 0 && OpponentKnowledge.ArchetypeOf(id) == Matchup.Lunalight &&
                     card.HasType(CardType.Monster) && view.OppGrave.Any(grave => grave.IsCode(94919024)))
                     score *= 0.4; // Crimson Fox in their GY negates effects that target a Lunalight monster
@@ -138,6 +140,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         #region Own card values
 
         /// <summary>How much we want this card added to the hand right now (searches, GY recovery).</summary>
+        internal bool StarterlessSearch(View v) =>
+            !_searchLocked && !Used(Alternator, 1) && !Used(CrackleBlitzclique, 0) &&
+            v.MyMonsters.Count == 0 && !v.Hand.Any(c => c.IsCode(BlitzMonsters)) &&
+            RemainingInDeck(v, CrackleBlitzclique) > 0 &&
+            AlternatorFodder(v).Any(c => c.IsCode(Steppleader, Overvolt, Alternator));
+
         private double NeedScore(int id, View view, BotStateHeader header)
         {
             bool anyCardOnField = view.MyField.Any() || view.OppField.Any();
@@ -226,6 +234,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         {
             bool onField = (card.CurrentCoordinates.Location & ((byte)CardLocation.MonsterZone | (byte)CardLocation.SpellZone)) != 0;
 
+            if (view.BanishInstead && card.IsCode(GhostOgre, SkullMeister)) return 0.5;
+            if (GenesysRoutes && !onField && card.IsCode(PairBear) && view.Hand.Count(h => h.IsCode(PairBear)) > 1)
+                return 1;
+            if (GenesysRoutes && !onField && IsThunder(card) && view.Hand.Count(IsThunder) == 1 &&
+                view.OnMyField(Steppleader) && !Used(Steppleader, 1) && !StarterlessSearch(view)) return 10;
+            if (card.IsCode(Steppleader) && StarterlessSearch(view)) return 0.5;
             if (card.IsCode(Prison, Kamra, Escape))
                 return view.Hand.Count(h => h.IsCode(card.ID)) > 1 ? 2 : Used(card.ID, 0) ? 3 : 7;
             if (card.IsCode(ThunderKing, PairBear)) return view.OppMonsters.Count > 0 ? 6 : 3;

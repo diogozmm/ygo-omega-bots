@@ -11,6 +11,26 @@ namespace OmegaBotWrapper
     {
         private static readonly int[] ZoneMasks = { Zones.z0, Zones.z1, Zones.z2, Zones.z3, Zones.z4, Zones.z5, Zones.z6 };
 
+        // Input has been sanitized by the dispatcher. Return a wire index, not an array offset.
+        public static int BattleEffectIndex(DynamicCard card, int? description = null)
+        {
+            if (card.ID <= 0 || card.ActionActivateIndex is not { Length: > 0 } offers) return -1;
+            var matches = offers.Where(e => description == null || e.ActionDescription == description).ToArray();
+            if (matches.Length == 0 && offers.Length == 1 && offers[0].ActionDescription == 0) matches = offers;
+            return matches.Length == 1 && matches[0].ActionIndex is >= 0 and <= ushort.MaxValue
+                ? matches[0].ActionIndex : -1;
+        }
+
+        public static bool ValidRepos(DynamicCard card, DynamicCard[] offers)
+        {
+            const int key = (int)MainAction.Repos;
+            if (card.ID <= 0 || card.ActionIndex == null || card.ActionIndex.Length <= key ||
+                (card.CurrentCoordinates.Location & (byte)CardLocation.MonsterZone) == 0) return false;
+            int index = card.ActionIndex[key];
+            return index >= 0 && index < offers.Length &&
+                offers.Count(c => c.ActionIndex != null && c.ActionIndex.Length > key && c.ActionIndex[key] == index) == 1;
+        }
+
         public static BattleCmdResponse DefaultBattle(BattleCmdData state)
         {
             var candidate = state.AttackableCards

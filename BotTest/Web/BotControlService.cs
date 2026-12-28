@@ -283,7 +283,10 @@ public sealed record BotStateResponse(
     string Status,
     string StatusDetail,
     DateTimeOffset LastUpdated,
-    IReadOnlyList<LogEntry> Logs);
+    IReadOnlyList<LogEntry> Logs)
+{
+    public RunningBuild Ai => RunningBuild.Current();
+}
 
 public sealed record FormatOption(string Id, string Name, IReadOnlyList<DeckOptionDto> Decks);
 

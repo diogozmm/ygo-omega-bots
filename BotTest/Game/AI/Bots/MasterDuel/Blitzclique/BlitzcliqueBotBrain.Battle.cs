@@ -10,11 +10,42 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 {
     public sealed partial class BlitzcliqueBotBrain
     {
+        private int _finishBodies;
+        private bool _clearForLethal;
+
+        // Use only bodies that can actually occupy an open zone. Prefer the smallest lethal group.
+        internal (int Count, int Damage) WhiskerFinish(View v, int pending, int max = 3)
+        {
+            if (v.OppLp <= 0 || pending >= v.OppLp && v.OppMonsters.Count == 0 || Used(WhiskerBlitzclique, 0) || !v.InHand(WhiskerBlitzclique) ||
+                LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent) ||
+                v.OppMonsters.Any(c => !c.IsFaceup() || DestroyScore(c, v, false) < 1 ||
+                    Planning.ChainResolution.CanSwap(c))) return default;
+            int boost = v.MySpells.Any(c => c.IsCode(HideoutCoulomb) && c.IsFaceup() && !c.IsDisabled()) ? 500 : 0;
+            int damage = 0, count = 0;
+            foreach (var body in v.Hand.Where(IsThunder).OrderByDescending(c => c.Attack).Take(Math.Min(max, v.FreeMonsterZones)))
+            {
+                damage += body.Attack + boost;
+                if (++count >= v.OppMonsters.Count && pending + damage >= v.OppLp) return (count, damage);
+            }
+            return default;
+        }
+
+        internal int MainFinish(View v, IdleCmdData state, BotStateHeader header)
+        {
+            if (!GenesysRoutes || !state.CanBattlePhase || header.CurrentTurn <= 1 ||
+                (DuelPhase)header.CurrentPhase != DuelPhase.Main1 ||
+                !TryActivableFrom(state, WhiskerBlitzclique, CardLocation.Hand, 0, out _)) return 0;
+            int pending = DirectDamage(v);
+            return WhiskerFinish(v, pending).Count;
+        }
+
         public override async Task<BattleCmdResponse> OnBattleCmdAsync(DecisionContext<BattleCmdData> context, CancellationToken ct = default)
         {
             var header = context.Header;
             var view = await BeginDecisionAsync(context, ct);
             var state = context.StateData;
+            _clearForLethal = false;
+            _finishBodies = 0;
             var attackers = (state.AttackableCards ?? Array.Empty<DynamicCard>()).Where(card => !card.Attacked).ToList();
             var blockers = view.OppMonsters.ToList();
             int pendingDamage = attackers.Sum(card => card.Attack);
@@ -22,21 +53,21 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             // Whisker from hand during battle: more attackers and fewer blockers. Use it when it creates lethal.
             var whisker = (state.ActivableCards ?? Array.Empty<DynamicCard>())
                 .FirstOrDefault(card => card.IsCode(WhiskerBlitzclique) && (card.CurrentCoordinates.Location & (byte)CardLocation.Hand) != 0);
+            int handEffect = BotActionUtilities.BattleEffectIndex(whisker, Key(WhiskerBlitzclique, 0));
             var lethalLine = Planning.BattleDamage.Lethal(attackers, blockers, view.OppLp, (a, b) => TradeScore(a, b, view));
-            if (lethalLine == null && (blockers.Count > 0 || pendingDamage < view.OppLp) && whisker.ID > 0 && !Used(WhiskerBlitzclique, 0) && view.FreeMonsterZones > 0)
+            if (lethalLine == null && (blockers.Count > 0 || pendingDamage < view.OppLp) && handEffect >= 0 && !Used(WhiskerBlitzclique, 0) && view.FreeMonsterZones > 0)
             {
-                int boost = view.OnMyField(HideoutCoulomb) ? 500 : 0;
-                var bodies = view.Hand.Where(IsThunder).OrderByDescending(card => card.Attack).Take(Math.Min(3, view.FreeMonsterZones)).ToList();
-                int newDamage = bodies.Sum(card => card.Attack + boost);
-                int cleared = Math.Min(bodies.Count, blockers.Count(card => DestroyScore(card, view, false) > 0.1));
-                bool whiskerLethal = blockers.Count - cleared <= 0 && pendingDamage + newDamage >= view.OppLp;
-                if (whiskerLethal)
+                var (count, newDamage) = WhiskerFinish(view, pendingDamage);
+                if (count > 0)
                 {
+                    int cleared = blockers.Count;
+                    _clearForLethal = true;
+                    _finishBodies = count;
+                    _pendingCard = WhiskerBlitzclique;
                     MarkUsed(WhiskerBlitzclique, 0);
                     _pending = Pending.WhiskerSummon;
                     Log(header, "LETHAL", $"Whisker in the Battle Phase: +{newDamage} damage, clears {cleared} blocker(s), {pendingDamage + newDamage} >= {view.OppLp} LP.");
-                    int index = whisker.GetActivationIndexForDescription(Key(WhiskerBlitzclique, 0));
-                    return index >= 0 ? (BattleAction.Activate, (ushort)index) : whisker.BattleActivateFromIndex();
+                    return (BattleAction.Activate, (ushort)handEffect);
                 }
             }
 

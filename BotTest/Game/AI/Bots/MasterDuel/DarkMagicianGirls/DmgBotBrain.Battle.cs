@@ -25,21 +25,23 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             {
                 var activable = state.ActivableCards ?? Array.Empty<DynamicCard>();
                 var expanded = activable.FirstOrDefault(c => c.IsCode(DarkMagicExpanded));
-                if (expanded.ID > 0 && onBoard + 1000 >= view.OppLp && attackers.Any(c => c.HasAttribute(CardAttribute.Dark) && c.HasRace(CardRace.Spellcaster)))
+                int expandedIndex = BotActionUtilities.BattleEffectIndex(expanded);
+                if (expandedIndex >= 0 && onBoard + 1000 >= view.OppLp && attackers.Any(c => c.HasAttribute(CardAttribute.Dark) && c.HasRace(CardRace.Spellcaster)))
                 {
                     Log(header, "LETHAL", $"Dark Magic Expanded: {onBoard} + 1000 >= {view.OppLp} LP.");
                     _respondingWith = DarkMagicExpanded;
                     _intent = new PlanStep(StepKind.Expanded, DarkMagicExpanded, X: attackers.Where(c => c.HasAttribute(CardAttribute.Dark)).OrderByDescending(c => c.Attack).First().ID);
-                    return expanded.BattleActivateFromIndex();
+                    return (BattleAction.Activate, (ushort)expandedIndex);
                 }
                 var kiwi = activable.FirstOrDefault(c => c.IsCode(KiwiMagicianGirl) && IsInHand(c));
                 int girls = attackers.Count(c => MagicianGirls.Contains(c.ID));
                 int names = view.MyMonsters.Concat(view.MyGrave).Concat(view.OppGrave).Where(c => MagicianGirls.Contains(c.ID)).Select(c => c.ID).Append(KiwiMagicianGirl).Distinct().Count();
-                if (kiwi.ID > 0 && girls > 0 && onBoard + girls * 300 * names >= view.OppLp)
+                int kiwiIndex = BotActionUtilities.BattleEffectIndex(kiwi);
+                if (kiwiIndex >= 0 && girls > 0 && onBoard + girls * 300 * names >= view.OppLp)
                 {
                     Log(header, "LETHAL", $"Kiwi: {girls} Magician Girl attacker(s) +{300 * names} each, {onBoard + girls * 300 * names} >= {view.OppLp} LP.");
                     _respondingWith = KiwiMagicianGirl;
-                    return kiwi.BattleActivateFromIndex();
+                    return (BattleAction.Activate, (ushort)kiwiIndex);
                 }
             }
 

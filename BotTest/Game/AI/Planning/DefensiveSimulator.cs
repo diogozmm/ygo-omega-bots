@@ -1,4 +1,5 @@
 using OmegaBotWrapper;
+using OmegaBotWrapper.Enum;
 using OmegaBotWrapper.Struct;
 
 namespace BotTest.Game.AI.Planning;
@@ -15,10 +16,35 @@ internal static class DefensiveSimulator
     internal static int Visible(IEnumerable<DynamicCard> opponents, IEnumerable<DynamicCard> defenders) =>
         Incoming(opponents.Where(c => c.IsFaceup() && c.IsAttack()).Select(Enemy), defenders.Select(Ally));
 
+    // Visible counterattack next turn, including public defenders that can switch to attack.
+    // Hidden cards, future summons and attacks from monsters already leaving are excluded.
+    internal static IEnumerable<Threat> NextHits(IEnumerable<DynamicCard> opponents) =>
+        opponents.Where(c => c.IsFaceup() && !c.HasStatus(Status.LeaveConfirmed | Status.DestroyConfirmed))
+            .Select(Enemy);
+
+    internal static int NextTurn(IEnumerable<DynamicCard> opponents, IEnumerable<DynamicCard> defenders) =>
+        Incoming(NextHits(opponents), defenders.Where(c => !c.HasStatus(Status.LeaveConfirmed | Status.DestroyConfirmed)).Select(Ally));
+
+    internal static double RemovalGain(DynamicCard target, IEnumerable<DynamicCard> opponents,
+        IEnumerable<DynamicCard> defenders, int lp, bool karmaelSpent = false)
+    {
+        if (lp <= 0 || !target.IsFaceup() || target.ID <= 0) return 0;
+        var field = opponents.ToArray();
+        int slot = Array.FindIndex(field, c => c.ID == target.ID && c.CurrentCoordinates.Equals(target.CurrentCoordinates));
+        if (slot < 0 || field[slot].HasStatus(Status.LeaveConfirmed | Status.DestroyConfirmed)) return 0;
+        int before = NextTurn(field, defenders);
+        int after = NextTurn(field.Where((_, i) => i != slot), defenders);
+        double saved = Math.Max(0, before - after) / 1000.0;
+        var c = field[slot];
+        double live = c.IsDisabled() || c.Overlays?.Length is not > 0 ? 0 :
+            c.IsCode(ChainResolution.Karmael) ? (karmaelSpent ? 0 : 3) : 0.5;
+        return saved + live + (before >= lp && after < lp ? 12 : 0);
+    }
+
     internal static bool PreferDefense(IEnumerable<DynamicCard> opponents, IEnumerable<DynamicCard> allies, int lp, int atk, int def)
     {
         if (lp <= 0) return false;
-        var hits = opponents.Where(c => c.IsFaceup() && c.IsAttack()).Select(Enemy).ToArray();
+        var hits = NextHits(opponents).ToArray();
         var board = allies.Select(Ally).ToArray();
         int risk = Incoming(hits, board.Append(new Block(atk, true)));
         return risk >= lp && Incoming(hits, board.Append(new Block(def))) < risk;
@@ -29,7 +55,7 @@ internal static class DefensiveSimulator
         IEnumerable<DynamicCard> opponents, IEnumerable<DynamicCard> allies, int lp)
     {
         if (normal.ID <= 0 || lp <= 0 || normal.Level > 4) return default;
-        var hits = opponents.Where(c => c.IsFaceup() && c.IsAttack()).Select(Enemy).ToArray();
+        var hits = NextHits(opponents).ToArray();
         var board = allies.Select(Ally).ToArray();
         int risk = Incoming(hits, board.Append(new Block(normal.Attack, true)));
         if (risk < lp) return default;

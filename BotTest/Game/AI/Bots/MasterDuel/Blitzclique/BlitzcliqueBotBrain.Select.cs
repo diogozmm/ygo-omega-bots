@@ -65,6 +65,35 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
 
+            if (hint == DHint.ATOHAND && minimum <= 1 && !IsOpponentTurn(header) &&
+                _pending is Pending.CoulombSearch or Pending.AlternatorSearch)
+            {
+                var route = SearchRoute(view, cards.Select(c => c.ID), _pending == Pending.CoulombSearch);
+                if (route.Id > 0)
+                {
+                    Log(header, "EXTRA PLAN", route.Line);
+                    return new byte[] { (byte)Array.FindIndex(cards, c => c.ID == route.Id) };
+                }
+            }
+            int pinned = _tracker.TargetIndex(_pendingCard, cards, hint, minimum);
+            if (pinned >= 0)
+            {
+                if (_pending == Pending.BreakawayDestroy) _blitzDestroyPicked = true;
+                return new byte[] { (byte)pinned };
+            }
+            if (_pending == Pending.WhiskerSummon && hint is DHint.DESTROY or DHint.TARGET)
+            {
+                var chosen = WhiskerTargets(cards, minimum, maximum, IsMine, c =>
+                {
+                    double score = DestroyScore(Mask(c), view, false);
+                    return _clearForLethal && score >= 1 && (c.CurrentCoordinates.Location & (int)CardLocation.MonsterZone) != 0
+                        ? score + 100 : score;
+                });
+                if (chosen.Count > 0) _blitzDestroyPicked = true;
+                int sets = chosen.Count(i => !IsMine(cards[i]) && cards[i].IsFacedown());
+                if (sets > 0) { _expectedOppDestroyed += sets; _tracker.ExpectOpponentRemoval(sets); }
+                return chosen;
+            }
             int need = Math.Max(1, minimum);
             bool allMineInGrave = cards.All(card => IsMine(card) && (card.CurrentCoordinates.Location & (byte)CardLocation.Grave) != 0);
             bool allInHand = cards.All(card => (card.CurrentCoordinates.Location & (byte)CardLocation.Hand) != 0);
@@ -82,15 +111,26 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 DHint.POSCHANGE or DHint.POSITION when _pending == Pending.KamraHand =>
                     c => IsMine(c) ? -10 : c.Attack - c.Defense,
                 DHint.RELEASE or DHint.TRIBUTE when _pending == Pending.Kaiju =>
-                    c => IsMine(c) ? -100 : c.IsCode(Karmael) && c.Overlays?.Length > 0 ? 30 : ThreatOf(Mask(c), view),
+                    c => IsMine(c) ? -100 : c.IsCode(Karmael) && c.Overlays?.Length > 0 ? 30 : Planning.ChainResolution.CanSwap(c) ? 29 : ThreatOf(Mask(c), view),
+                DHint.DESTROY or DHint.TARGET when _pending == Pending.BreakawayDestroy && _tracker.Activator.ID > 0 =>
+                    c => IsMine(c) ? -100 : DestroyScore(Mask(c), view, true) +
+                        (c.CurrentCoordinates.Equals(_tracker.Activator.CurrentCoordinates) && Planning.ChainResolution.Persistent(c) ? 20 : 0),
                 DHint.DESTROY or DHint.TARGET when _pending == Pending.PairRemoval =>
                     c => IsMine(c) ? -100 : c.IsCode(ThunderKing) ? 20 : DestroyScore(Mask(c), view, false),
                 DHint.XMATERIAL or DHint.SMATERIAL or DHint.FMATERIAL when _pending == Pending.ExtraMaterial =>
-                    c => !IsMine(c) ? 20 : c.IsCode(CoralDragon, PrimaDonna) ? 8 : c.IsCode(Kamra) && view.MySpells.Any(x => x.IsCode(Escape)) ? -9 : -KeepValue(c, view, header),
+                    c => !IsMine(c) ? 30 : _plannedMaterials.Contains(c.ID) ? 25 : c.IsCode(CoralDragon, PrimaDonna) ? 8 : c.IsCode(Kamra) && view.MySpells.Any(x => x.IsCode(Escape)) ? -9 : -KeepValue(c, view, header),
                 DHint.TARGET or DHint.EQUIP or DHint.REMOVE or DHint.TOGRAVE or DHint.RTOHAND or DHint.TOFIELD or DHint.DESTROY
                     when _pending == Pending.ExtraEffect && cards.Any(c => !IsMine(c)) =>
-                    c => IsMine(c) ? -20 : ThreatOf(Mask(c), view) + (c.IsCode(Karmael, ThunderKing) ? 5 : 0),
+                    c => IsMine(c) ? -20 : ThreatOf(Mask(c), view) + Planning.DefensiveSimulator.RemovalGain(c, view.OppMonsters, view.MyMonsters, view.MyLp, _karmaelSpent || view.OppGrave.Count == 0) + (c.IsCode(Karmael, ThunderKing) ? 5 : 0)
+                        + (Planning.ChainResolution.CanSwap(c) && _pendingCard is Dingirsu or Drastrius ? 15 : 0),
+                DHint.ATOHAND when _pending == Pending.AlternatorSearch && IsOpponentTurn(header) &&
+                    view.MyMonsters.Count == 0 && !view.InHand(CrackleBlitzclique) && !Used(CrackleBlitzclique, 0) =>
+                    c => c.IsCode(CrackleBlitzclique) ? 12 : NeedScore(c.ID, view, header),
                 DHint.ATOHAND => card => NeedScore(card.ID, view, header),
+                DHint.SPSUMMON when _pending == Pending.ExtraEffect && cards.Any(c => c.IsCode(Shatranga)) =>
+                    c => c.IsCode(Shatranga) ? 20 : 0,
+                DHint.SPSUMMON when allInHand && _pending == Pending.SteppleaderSummon && _stepBody > 0 =>
+                    card => card.ID == _stepBody ? 100 : SummonFromHandValue(card, view, header),
                 DHint.SPSUMMON when allInHand => card => SummonFromHandValue(card, view, header),
                 DHint.TARGET when allMineInGrave || _pending is Pending.SteppleaderAdd or Pending.ReturnStrokeRecover => card => NeedScore(card.ID, view, header),
                 DHint.TARGET or DHint.DISABLE or DHint.FACEUP when _pending == Pending.Interruption => card => ImpermanenceTarget(card, view),
@@ -115,6 +155,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) }).OrderByDescending(x => x.Score).ToList();
 
+            if (hint is DHint.DESTROY or DHint.TARGET && _pending == Pending.Overvolt)
+                _handOnly = true;
             if (hint == DHint.SPSUMMON && allInHand && _pending is Pending.SurgeReveal or Pending.GrainReveal or Pending.WhiskerSummon or Pending.EmiTrigger or Pending.CrackleReveal)
                 _handOnly = true;
             int take = need;
@@ -122,6 +164,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 return new byte[] { (byte)ordered.First(x => IsMine(cards[x.Index])).Index, (byte)ordered.First(x => !IsMine(cards[x.Index])).Index };
             if (hint == DHint.SPSUMMON && _pending == Pending.WhiskerSummon)
             {
+                if (_finishBodies > 0)
+                {
+                    int count = Math.Clamp(_finishBodies, need, Math.Max(need, maximum));
+                    _finishBodies = 0;
+                    return cards.Select((c, i) => (c.Attack, i)).OrderByDescending(x => x.Attack)
+                        .Take(count).Select(x => (byte)x.i).ToArray();
+                }
                 // Whisker summons "up to 3": take the bodies that are worth more on the field than in hand.
                 int worth = ordered.Count(x => x.Score >= 5);
                 if (_summonPunished)
@@ -133,12 +182,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 // Up to 3: every card worth sending; Popperup's LP cost depends on the hand left, not on this count.
                 int worth = ordered.Count(x => x.Score > 0);
                 take = Math.Clamp(worth, need, Math.Max(need, maximum));
-            }
-            else if (hint == DHint.DESTROY && maximum > need && _pending == Pending.WhiskerSummon)
-            {
-                // "Destroy up to that many": only cards worth destroying.
-                int worth = ordered.Count(x => x.Score >= 1.0);
-                take = Math.Clamp(worth, need, maximum);
             }
 
             if (hint == DHint.SPSUMMON && _pending == Pending.WhiskerSummon)
@@ -156,11 +199,22 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             return ordered.Take(take).Select(x => (byte)x.Index).ToList();
         }
 
+        internal static IList<byte> WhiskerTargets(DynamicCard[] cards, int minimum, int maximum,
+            Func<DynamicCard, bool> mine, Func<DynamicCard, double> value)
+        {
+            var ranked = cards.Select((c, i) => (Index: (byte)i, Score: !mine(c) ? value(c) :
+                c.IsCode(WhiskerBlitzclique) ? -100 : c.IsCode(HideoutCoulomb) ? -90 :
+                c.IsCode(ReturnStroke) ? -80 : -10 - Math.Max(0, c.Attack) / 1000.0))
+                .OrderByDescending(x => x.Score).ToArray();
+            int count = Math.Clamp(ranked.Count(x => x.Score >= 1), minimum, Math.Max(minimum, maximum));
+            return ranked.Take(count).Select(x => x.Index).ToArray();
+        }
+
         private double ImpermanenceTarget(DynamicCard card, View view)
         {
             if (IsMine(card))
                 return -10;
-            if (card.IsCode(Karmael) && card.Overlays?.Length > 0 && !card.IsDisabled()) return 25;
+            if (card.IsCode(Karmael) && LiveKarmael(new[] { card }, view.OppGrave.Count, _karmaelSpent)) return 25;
             double score = ThreatOf(Mask(card), view);
             if (card.HasStatus(Status.Chaining))
                 score += 5; // the monster that is activating right now
@@ -225,7 +279,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             int description = context.StateData.Description;
             int cardId = description >> 4;
 
-            if (description == Key(WhiskerBlitzclique, 2))
+            if (description == Key(WhiskerBlitzclique, 2) ||
+                _pending == Pending.WhiskerSummon && (cardId == WhiskerBlitzclique || description is 0 or -1))
             {
                 bool worth = view.OppField.Any(card => DestroyScore(card, view, false) >= 1.0);
                 Log(header, "CHOICE", worth ? "Whisker: destroying opponent cards." : "Whisker: nothing worth destroying, skipping the destruction.");
@@ -234,6 +289,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             if (cardId == Kamra && _pending == Pending.KamraHand)
                 return view.OppField.Any() || !_searchLocked;
+            if (cardId == Dingirsu && view.OnMyField(Dingirsu)) return true;
             if (cardId == ThunderDragonColossus)
                 return true;
 
@@ -275,9 +331,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             var view = await BuildViewAsync();
             int cardId = context.StateData.CardID;
 
+            if (_clearForLethal && _pending == Pending.WhiskerSummon && positions.Contains((byte)CardPosition.FaceUpAttack))
+                return CardPosition.FaceUpAttack;
             int baseAttack = cardId switch
             {
                 ThunderKing => 3300, Kamra => 2000, Shatranga or Gymir => 3000,
+                Drastrius => 2700, SilentArk => 2100, AlbaLenatus => 2500, PrimaDonna or AngelechyEnlisted => 1500,
+                Archethys => 1000 + 500 * view.Hand.Count,
                 Dingirsu => 2600, CoralDragon => 2400, Brionac => 2300, Packbit => 2900,
                 WhiskerBlitzclique => 3000,
                 SurgeBlitzclique => 1800,
@@ -285,7 +345,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 GrainBlitzclique => 1200,
                 EmiBlitzclique => 900,
                 _ => 2000
-            } + (view.OnMyField(HideoutCoulomb) ? 500 : 0);
+            } + (!ExtraBoss(cardId) && view.OnMyField(HideoutCoulomb) ? 500 : 0);
 
             int strongest = view.OppMonsters.Where(card => card.IsFaceup() && card.IsAttack()).Select(card => card.Attack).DefaultIfEmpty(0).Max();
             CardPosition wanted = baseAttack >= 2000 || baseAttack > strongest ? CardPosition.FaceUpAttack : CardPosition.FaceUpDefence;
@@ -299,7 +359,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         public override Task<IList<byte>?> OnSelectSumAsync(DecisionContext<SelectSumData> context, CancellationToken ct = default)
         {
-            var choice = _pending == Pending.ExtraMaterial ? SynchroMaterials(context.StateData, _extraTarget) : null;
+            var choice = _pending == Pending.ExtraMaterial ? SynchroMaterials(context.StateData, _extraTarget, _plannedMaterials) : null;
             return choice != null ? Task.FromResult<IList<byte>?>(choice) : base.OnSelectSumAsync(context, ct);
         }
     }

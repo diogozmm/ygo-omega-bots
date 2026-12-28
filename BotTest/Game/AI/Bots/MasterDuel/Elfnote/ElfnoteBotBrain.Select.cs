@@ -102,6 +102,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
         {
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
+            int pinned = _tracker.TargetIndex(_respondingWith, cards, hint, minimum);
+            if (pinned >= 0) return new byte[] { (byte)pinned };
             int need = Math.Max(1, minimum);
             var kind = _intent.Kind;
 
@@ -304,7 +306,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             if (IsMine(card))
                 return -10;
             var masked = Mask(card);
-            double value = ThreatOf(masked, view);
+            double value = ThreatOf(masked, view) + Planning.DefensiveSimulator.RemovalGain(masked, view.OppMonsters, view.MyMonsters, view.MyLp);
             if (masked.ID > 0 && Opponent.OpponentKnowledge.Untargetable(masked.ID, Opponent.OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells)))
                 value -= 6;
             return value;

@@ -114,13 +114,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             // 1. Answers to an opponent activation.
             if (opponentChained)
             {
-                var activator = FindActivator(view);
+                var activator = Planning.ChainResolution.Identify(FindActivator(view), options.Select(o => o.Card),
+                    view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
                 string key = $"{activator.ID}:{activator.CurrentCoordinates.Location}:{activator.CurrentCoordinates.Sequence}:{header.CurrentTurn}:{_tracker.ResponseWindow}";
                 bool already = _answeredActivations.Contains(key) || (activator.ID > 0 && activator.Negator.Location != 0);
 
-                // Talisman is always right when offered (its condition is our DM card being answered by a monster effect).
+                options = options.Where(o => o.Kind is not (OptionKind.Interruption or OptionKind.Tempo) ||
+                    Planning.ChainResolution.Evaluate(activator, o.Card, view.OppMonsters, view.OppGrave.Count).Useful).ToList();
                 var talisman = options.FirstOrDefault(o => o.Card.IsCode(DarkMagicTalisman) && o.Kind == OptionKind.Interruption);
                 if (talisman != null && !already)
                 {
@@ -137,6 +139,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                     if (multiply != null && (view.FreeMonsterZones > 0 || !IsInHand(multiply.Card)))
                     {
                         _respondingWith = KuribohMultiply;
+                        if (view.OnMyField(DarkMagicalCircle)) _tracker.Aim(DarkMagicalCircle, activator);
                         Log(header, "RESPOND", $"{multiply.Label} on {activatorName}: free body / DM on the field" + (view.OnMyField(DarkMagicalCircle) ? " (Circle banish follows a DM summon)." : "."));
                         return multiply.Index;
                     }
@@ -152,6 +155,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                         _answeredActivations.Add(key);
                         _responsesThisTurn++;
                         _respondingWith = summoner.Card.ID;
+                        if (circleLive) _tracker.Aim(DarkMagicalCircle, activator);
                         Log(header, "RESPOND", exposed ? $"{summoner.Label} to block lethal damage." : $"{summoner.Label} in response to {activatorName} (threat {threat:0.0}: {why}): the DM summon triggers Dark Magical Circle to banish their key card.");
                         return summoner.Index;
                     }

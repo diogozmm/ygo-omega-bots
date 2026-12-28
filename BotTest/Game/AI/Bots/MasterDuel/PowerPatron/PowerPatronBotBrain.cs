@@ -322,6 +322,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             _opponentCardsSeen.Clear();
             _lastOppPublic = new HashSet<int>();
             _lastOppFieldSlots = new Dictionary<string, int>();
+            _positions.Reset();
             _tracker.Reset();
             _opponentModel.Reset();
             _turn = -1;

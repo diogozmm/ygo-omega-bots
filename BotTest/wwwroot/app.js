@@ -358,6 +358,13 @@ function updateState(state) {
 
   selectedDeckName.textContent = state.selectedDeckName || "No deck selected";
   statusBadge.textContent = state.status;
+  const ai = state.ai;
+  document.getElementById("aiVersion").textContent = ai ? `IA ${ai.version} · ${ai.buildId}` : "IA sem versão";
+  const notice = document.getElementById("aiNotice");
+  notice.textContent = !ai || ai.mismatch ? "Instalação inconsistente. Abra o OmegaLauncher atualizado."
+    : ai.newerVersion ? `IA ${ai.newerVersion} disponível. Reabra o OmegaLauncher após o duelo.`
+    : ai.updateUnavailable ? "Não foi possível verificar as atualizações. Usando a versão local." : "";
+  notice.hidden = !notice.textContent;
   statusDetail.textContent = state.statusDetail;
   lastUpdated.textContent = `Updated at ${new Date(state.lastUpdated).toLocaleString("en-US")}`;
 

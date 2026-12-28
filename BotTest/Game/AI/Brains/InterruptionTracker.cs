@@ -85,6 +85,61 @@ namespace BotTest.Game.AI.Brains
 
         private readonly ChainEvidence _chain = new();
         public DynamicCard Activator => _chain.Source;
+
+        // Keep identity and coordinates across cost prompts. A later prompt can
+        // contain a different copy, an alternate artwork or a reused zone.
+        private (int Answer, DynamicCard Source)? _responseTarget;
+        internal void Aim(int answer, DynamicCard source)
+        {
+            _responseTarget = source.ID > 0 && source.IsFaceup() &&
+                (source.CurrentCoordinates.Location & (int)(CardLocation.MonsterZone | CardLocation.SpellZone)) != 0
+                ? (answer, source) : null;
+        }
+
+        internal int TargetIndex(int answer, DynamicCard[] choices, DHint hint, int minimum)
+        {
+            if (_responseTarget is not { } target || target.Answer != answer || minimum > 1 ||
+                hint is not (DHint.FACEUP or DHint.DISABLE or DHint.TARGET or DHint.REMOVE or DHint.DESTROY or DHint.RTOHAND))
+                return -1;
+            var source = target.Source;
+            if (!choices.Any(c => c.CurrentCoordinates.Controller == source.CurrentCoordinates.Controller &&
+                (c.CurrentCoordinates.Location & (int)(CardLocation.MonsterZone | CardLocation.SpellZone)) != 0)) return -1;
+            _responseTarget = null;
+            return Array.FindIndex(choices, c => c.ID > 0 && c.IsFaceup() &&
+                c.CurrentCoordinates.Equals(source.CurrentCoordinates) &&
+                (c.ID == source.ID || c.ID == source.Alias || c.Alias == source.ID ||
+                 c.Alias > 0 && c.Alias == source.Alias) &&
+                !c.HasStatus(Status.LeaveConfirmed | Status.DestroyConfirmed));
+        }
+        // Sample only the first open action of each own turn. A rebuild, damage or a
+        // functioning board ends the drought. Losing a board creates immediate recovery pressure.
+        private int _ownTurn, _previousLp, _previousBodies;
+        internal int StalledTurns { get; private set; }
+        internal bool Rebuilding { get; private set; }
+        internal int Recovery => Math.Min(3, StalledTurns + (Rebuilding ? 1 : 0));
+        internal bool ObserveProgress(int turn, int opponentLp, IEnumerable<DynamicCard> monsters)
+        {
+            int bodies = monsters.Count(c => c.ID > 0 && c.IsFaceup() && (c.Attack > 0 || !c.IsDisabled()));
+            if (turn == _ownTurn)
+            {
+                if (bodies > _previousBodies || opponentLp > 0 && opponentLp < _previousLp)
+                {
+                    StalledTurns = 0;
+                    Rebuilding = false;
+                }
+                _previousBodies = bodies;
+                return false;
+            }
+            bool previous = _ownTurn > 0 && turn > _ownTurn;
+            Rebuilding = previous && _previousBodies > 0 && bodies == 0;
+            StalledTurns = previous && bodies == 0 && opponentLp >= _previousLp && _previousLp > 0
+                ? Math.Min(3, StalledTurns + 1) : 0;
+            _ownTurn = turn;
+            _previousLp = opponentLp;
+            _previousBodies = bodies;
+            return Recovery > 0;
+        }
+
         public int ResponseWindow => _chain.Window;
         private Snapshot? _last;
         private int _turn = -1;
@@ -116,6 +171,9 @@ namespace BotTest.Game.AI.Brains
         /// <summary>Forget everything (new duel).</summary>
         public void Reset()
         {
+            _ownTurn = _previousLp = _previousBodies = StalledTurns = 0;
+            Rebuilding = false;
+            _responseTarget = null;
             _chain.Clear();
             _last = null;
             _turn = -1;
@@ -176,6 +234,7 @@ namespace BotTest.Game.AI.Brains
             if (obs.Turn != _turn)
             {
                 _chain.Clear();
+                _responseTarget = null;
                 _turn = obs.Turn;
                 _thisTurn.Clear();
                 _expectedRemovals = 0;
@@ -185,6 +244,7 @@ namespace BotTest.Game.AI.Brains
                 SearchLockReason = null;
             }
 
+            if (obs.AtIdle || obs.NewTurn) _responseTarget = null;
             _chain.Observe(obs);
             var current = Snapshot.From(obs, _isOurCard);
             var found = new List<InterruptionEvent>();

@@ -1,4 +1,6 @@
 using OmegaBotWrapper.States;
+using Routes = BotTest.Game.AI.Bots.MasterDuel.Blitzclique.BlitzcliqueExtraRoutes;
+using BC = BotTest.Game.AI.Bots.MasterDuel.Blitzclique.BlitzcliqueCardId;
 using BotTest.Game.AI.Brains;
 using OmegaBotWrapper.Struct;
 using OmegaBotWrapper.Enum;
@@ -232,6 +234,54 @@ Console.WriteLine("\n5. Stale attacker entries (shared wrapper, live duel 2026-1
     };
     const int Surge = 22912101, Whisker = 85523502, Grain = 84401954;
     var first = new[] { Attacker(Surge, 2300, 1, 0), Attacker(Whisker, 3500, 2, 1) };
+    var staleWhisker = new DynamicCard { ID = Whisker, ActionActivateIndex = new[] {
+        new ActivationCardIndex { ActionIndex = 2, ActionDescription = BC.Breakaway * 16 },
+        new ActivationCardIndex { ActionIndex = 1, ActionDescription = Whisker * 16 } } };
+    var battle = new BattleCmdData { ActivableCards = new[] { staleWhisker }, ActivableDescriptions = new[] { Whisker * 16 },
+        AttackableCards = first.ToArray(), CanMainPhaseTwo = true, CanEndPhase = true };
+    battle.AttackableCards[0].CanDirectAttack = true;
+    OmegaBotWrapper.BotResponseValidator.SanitizeBattleCmd(ref battle, 0);
+    Check(battle.ActivableCards.Single().ActionActivateIndex.Single().ActionIndex == 0, "14:58 Whisker remapped from stale Main Phase index 1 to only Battle index 0");
+    BattleCmdResponse Validate(BattleAction action, ushort index) =>
+        OmegaBotWrapper.BotResponseValidator.ValidateBattleCmd((action, index), battle, 0);
+    Check(Validate(BattleAction.Activate, 0).Action == BattleAction.Activate, "valid activation survives");
+    Check(Validate(BattleAction.Activate, 1).Action == BattleAction.Attack && Validate(BattleAction.Attack, 9).Index == 0,
+        "invalid activation or attacker falls back to legal direct attack");
+    battle.AttackableCards[0].CanDirectAttack = false;
+    Check(Validate(BattleAction.Attack, 9).Action == BattleAction.ToMainPhaseTwo, "no blind attack into a blocker");
+    battle.ActivableCards = new[] { staleWhisker };
+    battle.ActivableDescriptions = new[] { BC.Breakaway * 16 };
+    OmegaBotWrapper.BotResponseValidator.SanitizeBattleCmd(ref battle, 0);
+    Check(battle.ActivableCards.Length == 0, "foreign effect not reassigned to Whisker");
+    battle.AttackableCards = new[] { Attacker(Grain, 1700, 0, 3) };
+    battle.ActivableCards = new[] { new DynamicCard { ID = 12345678, ActionActivateIndex = new[] {
+        new ActivationCardIndex { ActionIndex = 0, ActionDescription = 12345678 * 16 },
+        new ActivationCardIndex { ActionIndex = 1, ActionDescription = 12345678 * 16 + 1 } } } };
+    battle.ActivableDescriptions = new[] { 12345678 * 16, 12345678 * 16 + 1 };
+    OmegaBotWrapper.BotResponseValidator.SanitizeBattleCmd(ref battle, 0);
+    Check(Validate(BattleAction.Activate, 1).Index == 1 && battle.ActivableCards.Single().ActionActivateIndex.Length == 2,
+        "multiple legitimate effects on a non-Blitz card");
+    Check(battle.AttackableCards.Single().ActionIndex[1] == 0, "stale single attacker gets index zero");
+    battle.AttackableCards = new[] { Attacker(Grain, 1700, 0, 1), Attacker(Surge, 2300, 1, 7) };
+    battle.ActivableCards = new[] { staleWhisker };
+    battle.ActivableDescriptions = Array.Empty<int>();
+    OmegaBotWrapper.BotResponseValidator.SanitizeBattleCmd(ref battle, 0);
+    Check(battle.AttackableCards[0].ActionIndex[1] == 1 && battle.AttackableCards[1].ActionIndex[1] == 0,
+        "preserve known attack index while repairing the other");
+    Check(battle.ActivableCards.Single().ActionActivateIndex.Single().ActionIndex == 0,
+        "14:58 single activation still works without descriptions");
+    var wire27 = new DynamicCard { ID = Whisker, ActionActivateIndex = new[] {
+        new ActivationCardIndex { ActionDescription = Whisker * 16 + 1, ActionIndex = 2 } } };
+    Check(OmegaBotWrapper.BotActionUtilities.BattleEffectIndex(wire27, Whisker * 16) == -1,
+        "do not replace Whisker hand summon with field effect");
+    Check(OmegaBotWrapper.BotActionUtilities.BattleEffectIndex(wire27, Whisker * 16 + 1) == 2,
+        "retain battle wire index despite filtered offers");
+    var duplicate27 = new DynamicCard { ID = 1234, ActionActivateIndex = new[] { new ActivationCardIndex { ActionIndex = 0 } } };
+    battle.ActivableCards = new[] { duplicate27, duplicate27 };
+    battle.ActivableDescriptions = new[] { 0, 0 };
+    OmegaBotWrapper.BotResponseValidator.SanitizeBattleCmd(ref battle, 0);
+    Check(battle.ActivableCards.Length == 0 && Validate(BattleAction.Activate, 0).Action != BattleAction.Activate,
+        "ambiguous generic battle index cannot be sent");
     var attacked = new Dictionary<int, int> { [2] = Whisker }; // Whisker attacked from zone 2
 
     // Omega's next prompt: Whisker again (zone 2, 3500), with index 0 = Surge's attack.
@@ -413,6 +463,15 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
         var gone = leaving.Observe(new InterruptionObservation { MyTurn = true, Turn = 4, AtIdle = true, OppGrave = new[] { material, second } });
         Check(gone.Count == 0 && leaving.Activator.ID == 0, $"17:22 Xyz leaves with both materials, delayed={delayed}");
     }
+    var directedTracker = new InterruptionTracker(OpponentKnowledge.NameOf);
+    var actor = Boss(42741437, 2); var receiver = Boss(77675029, 3);
+    directedTracker.Observe(new InterruptionObservation { Turn = 3, NewTurn = true, OppMonsters = new[] { actor, receiver } });
+    actor.ChainOnlyOwnTargets = new[] { receiver.CurrentCoordinates };
+    receiver.CurrentChainTargets = new[] { actor.CurrentCoordinates };
+    directedTracker.Observe(new InterruptionObservation { Turn = 3, OpponentChained = true, OppMonsters = new[] { receiver, actor } });
+    Check(directedTracker.Activator.ID == actor.ID, "outgoing target outranks reciprocal target metadata");
+    directedTracker.Observe(new InterruptionObservation { Turn = 3, AtIdle = true, OppMonsters = new[] { receiver, actor } });
+    Check(directedTracker.Activator.ID == 0, "idle clears previous activator");
     var sophia = Boss(5352328, 1);
     sophia.Status = (int)Status.Chaining;
     var martha = Boss(37343995, 0);
@@ -422,6 +481,13 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     martha.Status = (int)Status.Chaining;
     tracker.Observe(new InterruptionObservation { Turn = 5, OpponentChained = true, OppMonsters = new[] { martha, sophia } });
     Check(tracker.Activator.ID == martha.ID, "new link takes priority over old chain flags");
+    int window = tracker.ResponseWindow;
+    tracker.Observe(new InterruptionObservation { Turn = 5, OpponentChained = true, OppMonsters = new[] { sophia, martha } });
+    Check(tracker.Activator.ID == martha.ID && tracker.ResponseWindow == window, "same chain keeps newest link across repeated prompts");
+    martha.Status = 0;
+    tracker.Observe(new InterruptionObservation { Turn = 5, OpponentChained = true, OppMonsters = new[] { martha, sophia } });
+    Check(tracker.Activator.ID == sophia.ID, "previous link visible after newest resolves");
+    martha.Status = (int)Status.Chaining;
     tracker.Reset();
     tracker.Observe(new InterruptionObservation { Turn = 5, OpponentChained = true, OppMonsters = new[] { martha, sophia } });
     Check(tracker.Activator.ID == 0, "ambiguous simultaneous flags do not fabricate an activator");
@@ -436,7 +502,7 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     Check(DefensiveSimulator.SaferSet(new[] { grain }, grain, new[] { karma }, Array.Empty<DynamicCard>(), 8000).ID == 0,
         "safe attack position leaves the combo alone");
     var opening = new BlitzcliqueComboPlanner {
-        Hand = { 68625623, 27412542, 48770333, 433377, 59438930 }, Deck = { [68625623] = 2, [53417695] = 1 }, DingirsuAvailable = true
+        Hand = { 68625623, 27412542, 48770333, 433377, 59438930 }, Deck = { [68625623] = 2, [53417695] = 1 }, Extra = new[] { 93854893 }
     };
     Check(opening.Forecast("Set Prison").Line.Contains("Kamra (hand)"), "00:44 first hand sets Prison to start Kamra");
     opening.Targets.Add(new(true, true, 6));
@@ -456,7 +522,7 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
 
 {
     var variant = BlitzcliqueVariant.Genesys with { MainDeck = new Dictionary<int, int> {
-        [68625623] = 3, [27412542] = 3, [53417695] = 1, [84401954] = 3, [22912101] = 3, [64049762] = 3 } };
+        [58916810] = 2, [68625623] = 3, [27412542] = 3, [53417695] = 1, [84401954] = 3, [22912101] = 3, [64049762] = 3 } };
     var brain = new BlitzcliqueBotBrain(new BotTest.Game.AI.Heuristics.WindBotInspiredCardEvaluator(),
         new OmegaBotWrapper.Heuristics.DefaultBoardEvaluator(), variant: variant);
     DynamicCard Card(int id, CardLocation location = CardLocation.Hand, byte controller = 0) => new() {
@@ -542,6 +608,381 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     Check(!line.Forecast("Kamra (hand)").Line.Contains("Activate Coulomb"), "Kamra alone cannot recover Coulomb");
     line.Hand = new() { 30945251 }; line.Targets.RemoveAt(1);
     Check(!line.Forecast("Overvolt").Line.Contains("Activate Coulomb"), "Coulomb cannot recover from its own destruction");
+    var pax = Card(77913594, CardLocation.SpellZone, 1);
+    pax.Type = (int)(CardType.Spell | CardType.QuickPlay);
+    var empty = Array.Empty<DynamicCard>();
+    Check(!ChainResolution.Evaluate(pax, Card(64049762), empty, 0).Useful, "10:47 Breakaway cannot prevent Pax searching and summoning");
+    Check(ChainResolution.Evaluate(pax, Card(23526128), empty, 0).Useful, "Return Stroke can negate Pax");
+    var continuous = Card(52335937, CardLocation.SpellZone, 1);
+    continuous.Type = (int)(CardType.Spell | CardType.Continuous);
+    Check(ChainResolution.Evaluate(continuous, Card(64049762), empty, 0).Adjustment > 0, "removing Betrayal before resolution stops its field effect");
+    boss = Card(77675029, CardLocation.MonsterZone, 1);
+    boss.Overlays = new[] { 37343995, 43863925 };
+    var ogre = Card(59438930); ogre.Type = (int)CardType.Monster;
+    var chalice = Card(25789292); chalice.Type = (int)(CardType.Spell | CardType.QuickPlay);
+    Check(!ChainResolution.Evaluate(boss, ogre, new[] { boss }, 1).Useful, "10:57 Karmael can replace Ghost Ogre");
+    Check(ChainResolution.Evaluate(boss, chalice, new[] { boss }, 1).Useful, "Chalice bypasses Karmael");
+    Check(ChainResolution.Evaluate(boss, ogre, new[] { boss }, 1, true).Useful, "spent replacement no longer blocks removal");
+    var mag = Card(59242457, CardLocation.MonsterZone, 1);
+    mag.Overlays = new[] { 42741437 };
+    Check(ChainResolution.SwapTarget(mag) == 42741437, "10:57 Magnifica can swap to attached Mikailis");
+    Check(ChainResolution.Identify(default, new[] { ogre }, new[] { mag }, new[] { pax }).ID == mag.ID,
+        "Ghost Ogre prompt narrows the field to the only eligible source");
+    Check(ChainResolution.Identify(default, new[] { ogre }, new[] { mag, boss }, empty).ID == 0,
+        "ambiguous source stays unknown");
+    var tracker26 = new InterruptionTracker(OpponentKnowledge.NameOf);
+    tracker26.Observe(new InterruptionObservation { Turn = 3, NewTurn = true, OppMonsters = new[] { mag, boss } });
+    boss.ChainOnlyOwnTargets = new[] { field.CurrentCoordinates };
+    tracker26.Observe(new InterruptionObservation { Turn = 3, OpponentChained = true, OppMonsters = new[] { mag, boss } });
+    Check(tracker26.Activator.ID == boss.ID, "new outgoing target reveals the source without a chaining flag");
+    var escapeLine = new BlitzcliqueComboPlanner { Hand = { 22912101, 30945251 }, Targets = { new(true, true, 5, 0, 42741437) } };
+    Check(escapeLine.Forecast("Surge (hand)").Line.Contains("Overvolt"), "forecast keeps a second removal for the replacement Xyz");
+    var orphan = new BlitzcliqueBotBrain.View { MySpells = { Card(433377, CardLocation.SpellZone), Card(alt, CardLocation.SpellZone) },
+        Hand = { Card(30945251), Card(21501961), ogre } };
+    Check(brain.StarterlessSearch(orphan), "10:57 convert spare engine resources into Crackle before the opponent starts");
+    orphan.Hand.Add(Card(58916810));
+    Check(!brain.StarterlessSearch(orphan), "do not search a redundant Crackle");
+    Check(BlitzcliqueBotBrain.EmergencyThreshold(4, 2500, 3200) <= 3.5 &&
+        BlitzcliqueBotBrain.EmergencyThreshold(4, 2500, 8000) == 4, "spend last interruption under pressure, preserve at high LP");
+    var resolve = new ChainResolution.Link(ChainResolution.Effect.Resolve);
+    var removal = new ChainResolution.Link(ChainResolution.Effect.Remove, 0);
+    var replace = new ChainResolution.Link(ChainResolution.Effect.Replace, 1);
+    Check(!ChainResolution.Resolve(resolve, removal).Stopped, "destroying a monster does not negate its effect");
+    Check(!ChainResolution.Resolve(resolve, removal, replace).Removed, "replacement resolves before destruction");
+    Check(ChainResolution.Resolve(resolve, removal, replace, new(ChainResolution.Effect.Negate, 2)).Removed,
+        "fourth link negates the replacement and restores removal");
+    DynamicCard Monster(int id)
+    {
+        var c = Card(id, CardLocation.MonsterZone);
+        c.Level = (sbyte)Routes.Body.Of(id).Level;
+        c.Type = (int)CardType.Monster;
+        return c;
+    }
+    var emptyField = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000,
+        MyMonsters = { Monster(kamra), Monster(kamra) }, Extra = new[] { BC.Dingirsu, BC.Drastrius } };
+    var xyz = new IdleCmdData { SpecialSummonableCards = new[] { Card(BC.Dingirsu, CardLocation.Extra) } };
+    string First(IdleCmdData cmd, BlitzcliqueBotBrain.View v) =>
+        brain.RankActions(cmd, v, header).Ranking.FirstOrDefault()?.Option.Label ?? "";
+    Check(First(xyz, emptyField).Contains("Dingirsu"), "13:53 defensive Dingirsu with two Kamra on empty opposing field");
+    Check(First(new IdleCmdData(), emptyField) == "", "never execute a summon missing from Omega offers");
+    emptyField.Hand.Add(Card(BC.Escape));
+    xyz.SpellSetableCards = emptyField.Hand.ToArray();
+    Check(First(xyz, emptyField) == "Set Escape", "keep live Kamra plus Escape interaction instead of consuming both");
+    emptyField.Hand.Clear();
+    emptyField.MyMonsters.Add(Monster(kamra));
+    xyz = new IdleCmdData { SpecialSummonableCards = new[] { Card(BC.Dingirsu, CardLocation.Extra), Card(BC.Drastrius, CardLocation.Extra) } };
+    Check(First(xyz, emptyField).Contains("Drastrius"), "three Level 8 bodies choose a monster negate before passing");
+    var opener = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, Extra = emptyField.Extra,
+        Hand = { Card(BC.ReturnStroke), Card(kamra), Card(BC.MysticalSpaceTyphoon), Card(BC.Escape), Card(BC.Prison) } };
+    var openingCmd = new IdleCmdData { SpellSetableCards = opener.Hand.ToArray(), ActivableCards = opener.Hand.ToArray() };
+    Check(First(openingCmd, opener) == "Set Prison", "13:53 preserve Escape when either set card can recruit");
+    boss.Overlays = new[] { 43863925, 16474916 };
+    var stuck = new BlitzcliqueBotBrain.View { MyLp = 3800, OppLp = 8800, Hand = { Card(BC.Steppleader), chalice },
+        OppGrave = { Card(43863925, CardLocation.Grave, 1) }, OppMonsters = { boss, mag } };
+    var stuckCmd = new IdleCmdData { ActivableCards = stuck.Hand.ToArray(), SpellSetableCards = new[] { chalice } };
+    Check(!brain.RankActions(stuckCmd, stuck, header).Actions.Any(a => a.Label == "Chalice on Karmael"),
+        "13:53 save Chalice without a follow-up");
+    stuck.Hand.Add(Card(BC.SurgeBlitzclique)); stuckCmd.ActivableCards = stuck.Hand.ToArray();
+    Check(First(stuckCmd, stuck) == "Chalice on Karmael", "protect a real follow-up against Karmael");
+    var tuner = Card(BC.GhostOgre); tuner.Level = 3; tuner.Type = (int)(CardType.Monster | CardType.Tuner);
+    var ladder = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, Hand = { tuner, Card(BC.Overvolt) },
+        Extra = new[] { BC.PrimaDonna, BC.CoralDragon, BC.Gymir, BC.Shatranga },
+        MyMonsters = { Monster(BC.SurgeBlitzclique), Monster(BC.CrackleBlitzclique) }, OppMonsters = { mag } };
+    var ladderCmd = new IdleCmdData { SummonableCards = new[] { tuner }, ActivableCards = new[] { ladder.Hand[1] } };
+    Check(First(ladderCmd, ladder).StartsWith("Normal Summon"), "use Ogre before Overvolt closes the Extra Deck");
+    ladder.MyMonsters.Add(Monster(BC.GhostOgre)); ladder.Hand.RemoveAt(0);
+    ladderCmd = new IdleCmdData { SpecialSummonableCards = new[] { Card(BC.PrimaDonna, CardLocation.Extra) } };
+    var intermediate = brain.RankActions(ladderCmd, ladder, header).Actions;
+    Check(intermediate.Any(a => a.Reason.Contains("Prima Donna") && a.Reason.Contains("Gymir")), "offered intermediate leads to WATER Synchro");
+    var eight = Monster(BC.Kamra);
+    var rank8 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, MyMonsters = { eight, eight },
+        Extra = emptyField.Extra, OppMonsters = { mag }, Hand = { Card(BC.SurgeBlitzclique) } };
+    Check(First(new IdleCmdData { SpecialSummonableCards = new[] { Card(BC.Dingirsu, CardLocation.Extra) },
+        ActivableCards = rank8.Hand.ToArray() }, rank8).Contains("Dingirsu"), "non-targeting send before Surge against Magnifica");
+    var whisker = Card(BC.WhiskerBlitzclique); whisker.Race = (int)CardRace.Thunder; whisker.Type = (int)CardType.Monster;
+    var finishWhisker = whisker; finishWhisker.Attack = 3000;
+    var finishCrackle = finishWhisker; finishCrackle.ID = BC.CrackleBlitzclique; finishCrackle.Attack = 1500;
+    var finisherView = new BlitzcliqueBotBrain.View { OppLp = 5800, Hand = { finishWhisker, finishCrackle },
+        MySpells = { Card(BC.HideoutCoulomb, CardLocation.SpellZone) } };
+    var ding = Monster(BC.Dingirsu); ding.Attack = 2600;
+    var surgeBody = Monster(BC.SurgeBlitzclique); surgeBody.Attack = 2300;
+    finisherView.MyMonsters.AddRange(new[] { ding, surgeBody });
+    var finishCmd = new IdleCmdData { CanBattlePhase = true, ActivableCards = new[] { finishWhisker } };
+    Check(First(finishCmd, finisherView) == "Whisker (hand)" && brain.WhiskerFinish(finisherView, 4900).Count == 1,
+        "14:58 close in Main Phase with one Whisker, preserving Crackle");
+    finisherView.OppLp = 10000;
+    Check(brain.WhiskerFinish(finisherView, 4900) == (2, 5500), "two Thunder monsters when both required");
+    finisherView.OppMonsters.Add(boss); finisherView.OppGrave.Add(Card(16474916, CardLocation.Grave, 1));
+    Check(brain.MainFinish(finisherView, finishCmd, header) == 0, "live Karmael prevents false Whisker lethal");
+    Check(!brain.SafeEndEffect(finisherView, finishWhisker), "14:55 hold voluntary Whisker through Karmael in End Phase");
+    finisherView.OppMonsters.Clear();
+    Check(brain.SafeEndEffect(finisherView, finishWhisker), "release Whisker once replacement is gone");
+    // 23:17 opening and recovery decisions. Each next prompt represents a confirmed resolution.
+    var night = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, OppHandCount = 4, BanishInstead = true,
+        Hand = { tuner, chalice, chalice }, MyMonsters = { Monster(BC.CrackleBlitzclique) },
+        Extra = new[] { BC.CoralDragon, BC.Brionac, BC.Gymir } };
+    var openingNight = new IdleCmdData { SummonableCards = new[] { tuner }, SpellSetableCards = new[] { chalice } };
+    Check(First(openingNight, night).StartsWith("Normal Summon"), "23:11 turn stranded Ogre into a tuner before setting both Chalices");
+    night.Hand.Remove(tuner); night.MyMonsters.Add(Monster(BC.GhostOgre));
+    Check(First(new IdleCmdData { SpecialSummonableCards = night.Extra.Take(2).Select(i => Card(i, CardLocation.Extra)).ToArray() }, night)
+        .Contains("Coral"), "future Coral pressure on empty field under Shifter");
+    Check(First(new IdleCmdData(), night) == "", "no invented Synchro command");
+    var faceDownChalice = Card(BC.ForbiddenChalice, CardLocation.SpellZone);
+    faceDownChalice.Position = (byte)CardPosition.FaceDownDefence;
+    night.MySpells.Add(faceDownChalice);
+    Check(First(new IdleCmdData { SpellSetableCards = new[] { chalice } }, night) == "", "reserve second Chalice against Twin Twisters");
+    night.MyLp = 1800;
+    Check(!BlitzcliqueBotBrain.ReserveDuplicate(night, BC.ForbiddenChalice), "critical LP: do not withhold needed defense");
+    night.MyLp = 8000;
+    var trackerNight = new InterruptionTracker(OpponentKnowledge.NameOf);
+    Check(!trackerNight.ObserveProgress(1, 8000, night.MyMonsters), "opening is not a stalled turn");
+    night.MyMonsters.Clear();
+    Check(trackerNight.ObserveProgress(3, 8000, night.MyMonsters) && trackerNight.Rebuilding, "recover after losing the board");
+    int pressureNight = trackerNight.Recovery;
+    Check(!trackerNight.ObserveProgress(3, 8000, night.MyMonsters) && trackerNight.Recovery == pressureNight,
+        "repeated prompts within one turn do not inflate pressure");
+    trackerNight.ObserveProgress(5, 8000, night.MyMonsters);
+    trackerNight.ObserveProgress(7, 8000, night.MyMonsters);
+    Check(trackerNight.Recovery == 3, "bounded escalation across empty turns");
+    trackerNight.ObserveProgress(9, 6000, night.MyMonsters);
+    Check(trackerNight.Recovery == 0, "damage resets stagnation");
+    trackerNight.ObserveProgress(11, 6000, night.MyMonsters);
+    trackerNight.ObserveProgress(11, 6000, new[] { ding });
+    Check(trackerNight.Recovery == 0, "rebuilding the field resets pressure immediately");
+    trackerNight.Reset();
+    Check(!trackerNight.ObserveProgress(1, 8000, night.MyMonsters), "no rematch carry-over");
+    var reboot = new BlitzcliqueBotBrain(new BotTest.Game.AI.Heuristics.WindBotInspiredCardEvaluator(),
+        new OmegaBotWrapper.Heuristics.DefaultBoardEvaluator(), variant: variant);
+    night.BanishInstead = false;
+    night.Hand = new() { tuner, Card(BC.Kamra) }; night.MySpells.Clear();
+    var hidden = Card(0, CardLocation.SpellZone, 1);
+    hidden.Position = (byte)CardPosition.FaceDownDefence;
+    night.OppSpells.Add(hidden);
+    reboot.ObserveRecovery(1, night); reboot.ObserveRecovery(3, night); reboot.ObserveRecovery(5, night);
+    var recoverCmd = new IdleCmdData { CanBattlePhase = true, SummonableCards = new[] { tuner } };
+    Check(reboot.RankActions(recoverCmd, night, header).Ranking.FirstOrDefault()?.Option.Label.StartsWith("Normal Summon") == true,
+        "23:14 T5 convert Ogre to a Kamra draw after empty turns");
+    var loneAlt = Card(BC.Alternator, CardLocation.SpellZone);
+    night.MySpells.Add(loneAlt);
+    recoverCmd.ActivableCards = new[] { night.Hand[1] };
+    var rankedNight = reboot.RankActions(recoverCmd, night, header);
+    Check(rankedNight.Ranking.FirstOrDefault()?.Option.Label == "Kamra (hand)" && reboot.KamraCost(loneAlt, night) > 0,
+        "23:14 T7 use face-up Alternator for Kamra with no other starter");
+    Check(rankedNight.Forecasts.Any(x => x.Line.Contains("Alternator (GY)")), "simulate the trap payment and subsequent grave search");
+    night.BanishInstead = true;
+    Check(reboot.KamraCost(loneAlt, night) < 0, "Shifter removes the grave search from valuation");
+    night.BanishInstead = false;
+    night.OppLp = 1400;
+    Check(First(new IdleCmdData { CanBattlePhase = true, SummonableCards = new[] { finishCrackle } },
+        new BlitzcliqueBotBrain.View { MyLp = 5000, OppLp = 1400, Hand = { finishCrackle } }).StartsWith("Normal Summon"),
+        "use the last Crackle for direct lethal instead of holding it");
+    var cheapFinish = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 1400, Hand = { finishWhisker, finishCrackle } };
+    Check(First(new IdleCmdData { CanBattlePhase = true, SummonableCards = new[] { finishCrackle },
+        ActivableCards = new[] { finishWhisker } }, cheapFinish).StartsWith("Normal Summon"),
+        "avoid hand-only lock when a normal summon wins");
+    var token = Monster(123456); token.Type = (int)(CardType.Normal | CardType.Monster);
+    var liveEffect = Monster(654321); liveEffect.Type = (int)(CardType.Monster | CardType.Effect);
+    Check(ChainResolution.Identify(default, new[] { finishCrackle }, new[] { token, liveEffect }, empty).ID == liveEffect.ID,
+        "a vanilla monster cannot be the source of a monster effect");
+    var aim = new InterruptionTracker(OpponentKnowledge.NameOf);
+    var targetMag = mag;
+    targetMag.CurrentCoordinates = new CardCoordinate { Controller = 1, Location = (byte)CardLocation.MonsterZone, Sequence = 2 };
+    aim.Aim(BC.ForbiddenChalice, targetMag);
+    Check(aim.TargetIndex(BC.ForbiddenChalice, new[] { tuner }, DHint.TARGET, 1) < 0, "cost prompt preserves intended enemy");
+    Check(aim.TargetIndex(BC.ForbiddenChalice, new[] { boss, targetMag }, DHint.DISABLE, 1) == 1, "14:33 Chalice follows Magnifica over Karmael");
+    Check(aim.TargetIndex(BC.ForbiddenChalice, new[] { targetMag }, DHint.DISABLE, 1) < 0, "target consumed once");
+    var kas = targetMag; kas.ID = 78135091; kas.Alias = 78135071;
+    aim.Aim(BC.InfiniteImpermanence, kas);
+    var original = kas; original.ID = kas.Alias; original.Alias = 0;
+    Check(aim.TargetIndex(BC.InfiniteImpermanence, new[] { boss, original }, DHint.TARGET, 1) == 1, "14:24 match Kaspitell across printings");
+    aim.Aim(BC.ForbiddenChalice, targetMag);
+    Check(aim.TargetIndex(BC.ForbiddenChalice, new[] { mag, kas }, DHint.FACEUP, 1) < 0, "same name elsewhere and replacement in old zone both require rescoring");
+    var own = new[] { whisker, Card(BC.HideoutCoulomb), Card(BC.Steppleader) };
+    Check(BlitzcliqueBotBrain.WhiskerTargets(own, 0, 2, _ => true, _ => 10).Count == 0, "14:28 skip optional self-destruction");
+    Check(BlitzcliqueBotBrain.WhiskerTargets(own, 1, 2, _ => true, _ => 10).Single() == 2, "mandatory destruction preserves Whisker and Coulomb");
+    var replay = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000,
+        Hand = { Card(kamra), Card(BC.Steppleader), Card(BC.Breakaway), tuner, Card(BC.HideoutCoulomb) },
+        Extra = new[] { BC.CoralDragon, BC.Brionac }, OppGrave = { Card(91800273, CardLocation.Grave, 1) } };
+    brain.ObserveShifter(replay, 1, true);
+    var offered = new[] { BC.EmiBlitzclique, BC.CrackleBlitzclique };
+    var search = brain.SearchRoute(replay, offered, true);
+    Check(replay.BanishInstead && search.Id == BC.CrackleBlitzclique && search.Line.Contains("Coral"), "14:33 plan Crackle + Ogre into Coral under Shifter");
+    Check(brain.SearchRoute(replay, offered.Take(1), true).Id == 0, "cannot search an absent Crackle");
+    replay.OppMonsters.Add(Monster(BC.SurgeBlitzclique));
+    Check(brain.SearchRoute(replay, offered, false, replay.Hand[1]).Id == 0, "Alternator cannot spend its required Steppleader");
+    Check(brain.SearchRoute(replay, offered, false, replay.Hand[2]).Id == BC.CrackleBlitzclique, "Alternator keeps both Synchro materials");
+    var stepField = Card(BC.Steppleader, CardLocation.SpellZone);
+    stepField.ActionActivateIndex = new[] { new ActivationCardIndex { ActionDescription = BC.Steppleader * 16 + 1, ActionIndex = 0 } };
+    var crackleHand = Card(BC.CrackleBlitzclique); crackleHand.Level = 3;
+    crackleHand.Type = (int)CardType.Monster; crackleHand.Race = (int)CardRace.Thunder;
+    replay.MySpells.Add(stepField);
+    replay.Hand = new() { tuner, crackleHand, Card(BC.Breakaway) };
+    Check(First(new IdleCmdData { ActivableCards = new[] { stepField }, SummonableCards = new[] { tuner, crackleHand } }, replay)
+        == "Steppleader effect", "14:33 deploy Crackle before spending Normal Summon");
+    var onlyGrain = Card(BC.GrainBlitzclique);
+    onlyGrain.Type = (int)CardType.Monster; onlyGrain.Race = (int)CardRace.Thunder; onlyGrain.Attack = 1200;
+    var opening27 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000,
+        Hand = { onlyGrain, Card(BC.Kamra), Card(BC.Alternator), Card(25789292) }, MySpells = { stepField } };
+    var offer27 = new IdleCmdData { ActivableCards = new[] { stepField }, SummonableCards = new[] { onlyGrain } };
+    Check(First(offer27, opening27) == "Steppleader effect", "11:56 preserve normal summon and deploy last Thunder via Steppleader");
+    offer27.ActivableCards = Array.Empty<DynamicCard>();
+    Check(First(offer27, opening27).StartsWith("Normal Summon"), "replan when Steppleader disappears");
+    var counter = Card(998877, CardLocation.MonsterZone, 1); counter.Attack = 3100;
+    counter.Position = (byte)CardPosition.FaceUpDefence;
+    var weak27 = Card(998878, CardLocation.MonsterZone, 1); weak27.Attack = 500;
+    var targets27 = new[] { counter, weak27 };
+    var bare27 = Array.Empty<DynamicCard>();
+    Check(DefensiveSimulator.NextTurn(targets27, bare27) == 3600 &&
+        DefensiveSimulator.Visible(targets27, bare27) == 500, "separate next-turn attackers from current attacks");
+    Check(DefensiveSimulator.RemovalGain(counter, targets27, bare27, 3000) >
+        DefensiveSimulator.RemovalGain(weak27, targets27, bare27, 3000) + 10, "prefer the removal that prevents lethal");
+    Check(BattleDamage.EmergencySet(new[] { onlyGrain }, new[] { onlyGrain }, targets27, bare27, 3000).ID == onlyGrain.ID,
+        "set to prevent lethal from a visible defender next turn");
+    var spare27 = Card(BC.PairBear);
+    var recover27 = new BlitzcliqueBotBrain.View { MyLp = 2400, OppLp = 5000, OppMonsters = { counter },
+        Hand = { spare27, Card(BC.Kamra) } };
+    Check(!brain.RebuildWithPair(recover27, false), "preserve last live removal");
+    recover27.Hand.Add(spare27);
+    Check(First(new IdleCmdData { SpellSetableCards = new[] { spare27 } }, recover27) == "Set spare Pair Bear",
+        "rebuild with spare spell and stranded Kamra");
+    recover27.Hand.RemoveAt(2);
+    var fuel27 = Card(BC.PairBear, CardLocation.SpellZone); fuel27.Position = (byte)CardPosition.FaceDownDefence;
+    recover27.MySpells.Add(fuel27);
+    Check(First(new IdleCmdData { ActivableCards = new[] { recover27.Hand[1] } }, recover27) == "Kamra (hand)",
+        "recheck Kamra after setting spare");
+    var evidence27 = new ChainEvidence();
+    var set27 = Card(0, CardLocation.SpellZone, 1); set27.Position = (byte)CardPosition.FaceDownDefence;
+    evidence27.Observe(new InterruptionObservation { AtIdle = true, OppSpells = new[] { set27 } });
+    var flip27 = Card(1234567, CardLocation.SpellZone, 1);
+    var other27 = Card(7654321, CardLocation.SpellZone, 1); other27.CurrentCoordinates.Sequence = 1;
+    evidence27.Observe(new InterruptionObservation { NewTurn = true, OpponentChained = true, OppSpells = new[] { flip27, other27 } });
+    Check(evidence27.Source.ID == flip27.ID, "track previously set zone across a turn boundary");
+    evidence27.Observe(new InterruptionObservation { AtIdle = true, OppSpells = new[] { flip27 } });
+    Check(evidence27.Source.ID == 0, "idle clears prior chain");
+    replay.MySpells.Clear(); replay.Hand.Remove(crackleHand);
+    replay.MyMonsters.Add(Monster(BC.CrackleBlitzclique));
+    Check(First(new IdleCmdData { SummonableCards = new[] { tuner } }, replay).StartsWith("Normal Summon"), "Ogre remains usable as a tuner");
+    replay.MyMonsters.Add(Monster(BC.GhostOgre)); replay.Hand.Remove(tuner);
+    Check(First(new IdleCmdData { SpecialSummonableCards = replay.Extra.Select(i => Card(i, CardLocation.Extra)).ToArray() }, replay)
+        .Contains("Coral"), "under Shifter prefer Coral to Brionac requiring a discard to grave");
+    replay.MyMonsters.Clear();
+    brain.ObserveShifter(replay, 2, false);
+    Check(replay.BanishInstead, "Shifter persists on following turn");
+    brain.ObserveShifter(replay, 3, false);
+    Check(!replay.BanishInstead, "Shifter in grave does not renew itself");
+    var gibrine = Card(5530780, CardLocation.MonsterZone, 1);
+    gibrine.Attack = 2100; targetMag.Attack = 2800;
+    gibrine.Type = targetMag.Type = (int)(CardType.Monster | CardType.Xyz);
+    replay.OppMonsters = new() { gibrine, targetMag };
+    Check(BlitzcliqueBotBrain.DamageAfter(replay, gibrine, BC.GhostOgre) == 7200, "Gibrine destruction leaves two boosted Magnifica attacks");
+    replay.OppMonsters.Remove(gibrine);
+    Check(BlitzcliqueBotBrain.DamageAfter(replay, targetMag, BC.ForbiddenChalice) == 3200, "Chalice stops second attack but adds 400 ATK");
+    var cyclone = Card(8267140, CardLocation.SpellZone, 1);
+    var stroke = Card(BC.ReturnStroke, CardLocation.SpellZone);
+    replay.MySpells.Add(stroke);
+    cyclone.CurrentChainTargets = new[] { stroke.CurrentCoordinates };
+    Check(BlitzcliqueBotBrain.CycloneThreat(cyclone, replay) == 10, "Cyclone targeting Return Stroke is urgent");
+    var spentBoss = boss; spentBoss.Overlays = Array.Empty<int>();
+    Check(!BlitzcliqueBotBrain.LiveKarmael(new[] { spentBoss }, 2, false), "re-evaluate Karmael after last detach");
+    rank8.OppMonsters.Clear(); rank8.Hand = new() { whisker, Card(BC.Steppleader) };
+    Check(First(new IdleCmdData { ActivableCards = rank8.Hand.ToArray(), SpecialSummonableCards =
+        new[] { Card(BC.Dingirsu, CardLocation.Extra) } }, rank8) == "Activate Steppleader", "hold two Level 8s to bring out a third for Drastrius");
+}
+{
+    var pool = new[] { BC.Shatranga, BC.AngelechyEnlisted, BC.Packbit, BC.Gymir, BC.PrimaDonna, BC.Archethys,
+        BC.CoralDragon, BC.Brionac, BC.AlbaLenatus, BC.Dingirsu, BC.Drastrius, BC.SilentArk };
+    var bodies = new[] { BC.GhostOgre, BC.CrackleBlitzclique, BC.SurgeBlitzclique }.Select(Routes.Body.Of).ToArray();
+    var requiredPath = Routes.Search(bodies, pool, id => id == BC.Gymir ? 120 : 50,
+        required: new[] { BC.CrackleBlitzclique, BC.SurgeBlitzclique });
+    Check(requiredPath[BC.CoralDragon].Steps.Last() == BC.Gymir && requiredPath[BC.PrimaDonna].Steps.Last() == BC.Gymir,
+        "plan a searched body used only in the second Synchro");
+    Check(Routes.Search(bodies, pool, _ => 120, required: new[] { BC.CrackleBlitzclique, BC.CrackleBlitzclique }).Count == 0,
+        "one copy cannot satisfy two material payments");
+    var paths = Routes.Search(bodies, pool, id => id == BC.Gymir ? 120 : 50);
+    Check(paths[BC.PrimaDonna].Steps.SequenceEqual(new[] { BC.PrimaDonna, BC.Gymir }) &&
+        paths[BC.CoralDragon].Steps.SequenceEqual(new[] { BC.CoralDragon, BC.Gymir }), "both WATER tuner ladders reach Gymir");
+    Check(!paths.ContainsKey(BC.Gymir) && paths.ContainsKey(BC.Shatranga), "LIGHT Ogre cannot directly make Gymir");
+    Check(Routes.Search(bodies, pool, _ => 100, handOnly: true).Count == 0, "no Extra routes under Blitzclique lock");
+    Check(!Routes.Search(bodies, new[] { BC.PrimaDonna }, _ => 90).Values.Any(r => r.Steps.Length > 1),
+        "absent Extra copies never appear in a forecast");
+    bool Can(int id, params int[] ids) => Routes.Legal(id, ids.Select(Routes.Body.Of).ToArray());
+    Check(Can(BC.Dingirsu, BC.Kamra, BC.WhiskerBlitzclique) && !Can(BC.Drastrius, BC.Kamra, BC.Kamra), "Xyz material counts");
+    Check(Can(BC.SilentArk, BC.SurgeBlitzclique, BC.SurgeBlitzclique) && !Can(BC.Dingirsu, BC.Dingirsu, BC.Kamra), "ranks are not levels");
+    Check(Can(BC.Packbit, BC.GhostOgre, BC.SurgeBlitzclique, BC.EmiBlitzclique) &&
+        Can(BC.Archethys, BC.GhostOgre, BC.CrackleBlitzclique, BC.CrackleBlitzclique), "multi-material Synchros");
+    Check(Can(BC.Brionac, BC.GhostOgre, BC.CrackleBlitzclique) && !Can(BC.Brionac, BC.GhostOgre, BC.GhostOgre), "exactly one Tuner");
+    Check(!Can(BC.AngelechyEnlisted, BC.GhostOgre, BC.EmiBlitzclique) &&
+        Routes.Legal(BC.AngelechyEnlisted, new[] { new Routes.Body(1, 1, true, false, false), Routes.Body.Of(BC.EmiBlitzclique) }),
+        "Enlisted requires a legal pair at level two");
+    Check(Routes.Legal(BC.AlbaLenatus, new[] { Routes.Body.Of(Routes.Albaz) with { Enemy = true }, Routes.Body.Of(BC.CoralDragon) }) &&
+        !Can(BC.AlbaLenatus, BC.CoralDragon, BC.Kamra), "contact Fusion requires Albaz and a Dragon");
+    var staged = new BlitzcliqueComboPlanner { Field = { BC.Kamra, BC.Kamra }, Hand = { BC.WhiskerBlitzclique },
+        Leader = true, Extra = pool };
+    Check(staged.Forecast("Steppleader effect").Line.Contains("Drastrius"), "combo planner finds the third Level 8 before locking");
+}
+{
+    var choices = new[] { new ScoredOption("Foolish Burial", 60, StepTags.DeckSend, 6),
+        new ScoredOption("Coulomb effect", 64, StepTags.DeckSearch, 14) };
+    var chances = new Dictionary<InterruptionKind, double> { [InterruptionKind.DeckAccess] = 0.8 };
+    Check(BlitzcliqueBotBrain.Probe(choices, chances, 0, false, 0).Index == 0, "draw out a deck interruption with lower loss, independent of matchup");
+    Check(BlitzcliqueBotBrain.Probe(choices, chances, 1, false, 0).Index < 0, "patient opponent: do not assume they take the bait");
+    choices[1] = new ScoredOption("Surge (hand)", 68, StepTags.SpecialSummon, 0);
+    Check(BlitzcliqueBotBrain.Probe(choices, chances, 0, true, 4).Index == 0, "Karmael probe protects a same-turn follow-up");
+    Check(BlitzcliqueBotBrain.Probe(choices, chances, 0, true, 20).Index < 0, "avoid giving back a live Shifter");
+    Check(BlitzcliqueBotBrain.Probe(choices.Take(1).ToArray(), chances, 0, true, 4).Index < 0, "no bait without a follow-up");
+}
+{
+    DynamicCard PositionBody(int id, int atk, byte slot, CardPosition position, int index) => new()
+    {
+        ID = id, Attack = atk, BaseAttack = atk, Defense = 1000, Position = (byte)position,
+        CurrentCoordinates = new CardCoordinate { Location = (byte)CardLocation.MonsterZone, Sequence = slot },
+        ActionIndex = new[] { -1, -1, index }
+    };
+    var surge27 = PositionBody(BC.SurgeBlitzclique, 1800, 2, CardPosition.FaceDownDefence, 1);
+    var emi27 = PositionBody(BC.EmiBlitzclique, 900, 0, CardPosition.FaceUpAttack, 0);
+    var units = new[] { emi27, surge27 };
+    var request = new IdleCmdData { ReposableCards = units, CanBattlePhase = true };
+    var h = new BotStateHeader { CurrentTurn = 3, CurrentPhase = (int)DuelPhase.Main1 };
+    var planner = new PositionPlanner();
+    var trace = new List<string>();
+    IdleCmdResponse? Decide(int lp, bool exiting, bool material = false, params DynamicCard[] enemy) =>
+        planner.Choose(h, request, units, enemy, 800, lp, (_, _) => 1, (_, _) => material, trace.Add, exiting);
+    Check(Decide(7200, false) == null, "prepare other plays before nonlethal attack");
+    Check(Decide(7200, true) is { Action: MainAction.Repos, Index: 1 }, "10:53 flip Surge before leaving Main 1, retain Emi");
+    Check(Decide(7200, true) == null, "no repeated position command on stale prompt");
+    planner.Reset();
+    Check(Decide(2700, false) is { Index: 1 } && trace.Any(s => s.Contains("lethal 2700")), "900 plus 1800 after flip is lethal");
+    planner.Reset();
+    Check(Decide(2701, false) == null, "no false lethal over exact projected damage");
+    Check(Decide(8000, false, true) is { Index: 1 }, "unlock face-down material before normal plan");
+    planner.Reset();
+    var enemy27 = PositionBody(9876, 3200, 1, CardPosition.FaceUpAttack, 0);
+    Check(Decide(8000, false, true, enemy27) == null, "decline speculative material exposing lethal");
+    h.CurrentPhase = (int)DuelPhase.Main2;
+    Check(Decide(8000, true, false, enemy27) is { Index: 0 }, "protect Emi from lethal in Main 2");
+    planner.Reset();
+    h.CurrentPhase = (int)DuelPhase.Main1;
+    units[1].Position = (byte)CardPosition.FaceUpDefence;
+    Check(Decide(8000, true) is { Index: 1 }, "face-up defense to attack on open field");
+    planner.Reset();
+    units[1].ActionIndex = new[] { -1, -1, 3 };
+    Check(Decide(8000, true) == null && OmegaBotWrapper.BotResponseValidator.ValidateIdleCmd((MainAction.Repos, 3), request, 0).Action != MainAction.Repos,
+        "reject a stale out-of-range index before sending");
+    units[1].ActionIndex[2] = 0;
+    Check(OmegaBotWrapper.BotResponseValidator.ValidateIdleCmd((MainAction.Repos, 0), request, 0).Action != MainAction.Repos,
+        "ambiguous duplicate indices never select another monster");
+    units[1].ActionIndex[2] = 1;
+    Check(OmegaBotWrapper.BotResponseValidator.ValidateIdleCmd((MainAction.Repos, 1), request, 0).Action == MainAction.Repos,
+        "permit unique offered reposition index");
+    request.ReposableCards = Array.Empty<DynamicCard>();
+    Check(Decide(2700, true) == null, "no flip without engine permission");
+    var tuner27 = PositionBody(BC.GhostOgre, 0, 3, CardPosition.FaceUpAttack, 0);
+    tuner27.Level = 3; tuner27.Type = (int)CardType.Tuner;
+    surge27.Level = 4; surge27.Position = (byte)CardPosition.FaceUpAttack;
+    var synchro = new DynamicCard { Type = (int)CardType.Synchro, Position = (byte)CardPosition.FaceDownDefence, Level = 7 };
+    Check(PositionPlanner.Pair(surge27, new[] { surge27, tuner27 }, new[] { synchro }), "recovered body enables a level seven Synchro");
+    synchro.Level = 8;
+    Check(!PositionPlanner.Pair(surge27, new[] { surge27, tuner27 }, new[] { synchro }), "mismatched material levels do not justify a flip");
 }
 Console.WriteLine(failures == 0 ? "\nAll scenario checks passed." : $"\n{failures} scenario check(s) FAILED.");
 return failures == 0 ? 0 : 1;
