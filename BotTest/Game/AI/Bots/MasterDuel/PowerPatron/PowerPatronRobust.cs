@@ -102,7 +102,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 }
                 if (!(state.Low || lows.Any(state.InHand)) || !(state.High || state.InHand(Vidolium))) return;
                 if (!state.Low && lows.Any(state.InHand))
-                    Add("Low scale", StepTags.SpellTrapActivation, c => { c.Hand.Remove(lows.First(c.InHand)); c.Low = true; });
+                    Add("Low scale", StepTags.SpellTrapActivation, c => { int scale = lows.First(c.InHand); c.Hand.Remove(scale); c.Low = true; c.NervedoScale = scale == Nervedo; });
                 if (!state.High && state.InHand(Vidolium))
                     Add("High scale", StepTags.SpellTrapActivation, c => { c.Hand.Remove(Vidolium); c.High = true; });
                 if (state.Low && state.High && (state.NervedoExtra || state.JupredoExtra))
@@ -205,6 +205,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             public int Summoned(RouteStep step) => StepTagRules.IsSummon(step.Tags) ? step.Bodies : 0;
             public bool SummonProtected(PlanInput after) => after.ImpastoReady || after.GustavReady;
             public double AfterWipe(PlanInput before, PlanInput after) => Math.Min(4, 0.8 * after.Hand.Count + (after.Low && after.High ? 1 : 0));
+            public double FollowUp(PlanInput s) => TurnOutlook.From(
+                (s.NervedoScale ? 1 : 0) + (s.InHand(InfiniteImpermanence) ? 1 : 0),
+                s.Hand.Count(id => id is MediusThePure or Citrinitas or Vandalism),
+                (s.NervedoExtra ? 1 : 0) + (s.JupredoExtra ? 1 : 0),
+                s.MediusOnField ? new[] { 1800 } : Array.Empty<int>(), s.OppLp, s.OppBlocker).Value();
             public double Evaluate(PlanInput state) => Recover(state, false).Value;
             public PlanInput Interrupt(PlanInput before, PlanInput after, RouteStep step) => step.Stopped?.Invoke(before) ?? before;
 

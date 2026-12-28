@@ -115,6 +115,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 DHint.DESTROY or DHint.TARGET when _pending == Pending.BreakawayDestroy && _tracker.Activator.ID > 0 =>
                     c => IsMine(c) ? -100 : DestroyScore(Mask(c), view, true) +
                         (c.CurrentCoordinates.Equals(_tracker.Activator.CurrentCoordinates) && Planning.ChainResolution.Persistent(c) ? 20 : 0),
+                DHint.DESTROY or DHint.TARGET when _pending == Pending.SpellRemoval =>
+                    c => IsMine(c) ? -100 : DestroyScore(Mask(c), view, true),
                 DHint.DESTROY or DHint.TARGET when _pending == Pending.PairRemoval =>
                     c => IsMine(c) ? -100 : c.IsCode(ThunderKing) ? 20 : DestroyScore(Mask(c), view, false),
                 DHint.XMATERIAL or DHint.SMATERIAL or DHint.FMATERIAL when _pending == Pending.ExtraMaterial =>

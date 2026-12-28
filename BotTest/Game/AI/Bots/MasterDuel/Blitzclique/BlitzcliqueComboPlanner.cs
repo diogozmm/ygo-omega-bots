@@ -8,7 +8,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique;
 // Only the first action is executed. Rebuild from the duel after each resolution.
 internal sealed class BlitzcliqueComboPlanner
 {
-    internal sealed record Target(bool Monster, bool FaceUp, double Value, int Own = 0, int SwapInto = 0);
+    private const int Karmael = Planning.ChainResolution.Karmael;
+    internal sealed record Target(bool Monster, bool FaceUp, double Value, int Own = 0, int SwapInto = 0, int EnemyId = 0);
     internal List<int> Hand = new(), Field = new(), Grave = new();
     internal List<Target> Targets = new();
     internal Dictionary<int, int> Deck = new();
@@ -17,7 +18,26 @@ internal sealed class BlitzcliqueComboPlanner
     internal int Free = 5, SpellZones = 5, EnemyFree = 5, Summons;
     internal double Nibiru, DrawRisk;
     internal bool HandOnly, KarmaelLive, OgreFuel, FutureRoutes;
-    internal int Recovery;
+    internal int Recovery, OppLp, BackrowAnswers;
+    internal bool StrokeReady;
+
+    internal Planning.TurnOutlook NextTurn()
+    {
+        int thunders = Field.Count(Thunder.Contains);
+        int answers = BackrowAnswers + (StrokeReady && thunders > 0 ? 1 : 0) + (Field.Contains(WhiskerBlitzclique) && thunders >= 2 ? 1 : 0)
+            + Hand.Distinct().Count(id => id is GhostOgre or AshBlossom || id == CrackleBlitzclique && Free > 0)
+            + (Hand.Contains(Escape) && Field.Contains(Kamra) && SpellZones > 0 ? 1 : 0);
+        int starters = Hand.Distinct().Count(id => id is HideoutCoulomb or Prison or SurgeBlitzclique or GrainBlitzclique ||
+            id == Steppleader && Hand.Any(Thunder.Contains));
+        int recoveries = GraveRisk ? 0 : Grave.Distinct().Count(id =>
+            id == Alternator && Deck.GetValueOrDefault(HideoutCoulomb) > 0 ||
+            id == ReturnStroke && Grave.Any(Thunder.Contains) ||
+            id is Breakaway or HideoutCoulomb && (thunders > 0 || starters > 0));
+        return Planning.TurnOutlook.From(answers, starters, recoveries, Field.Select(id =>
+            (id switch { WhiskerBlitzclique => 3000, SurgeBlitzclique => 1800, GrainBlitzclique => 1200,
+                EmiBlitzclique => 900, CrackleBlitzclique => 1500, ThunderKing => 3300, Kamra => 2000, _ => 0 }) +
+                (Coulomb && Thunder.Contains(id) ? 500 : 0)), OppLp, Targets.Any(t => t.Own == 0 && t.Monster));
+    }
     internal int[] Extra = Array.Empty<int>();
     internal bool ArkTarget;
     internal bool GraveRisk, AvoidToken, SpareTrap;
@@ -110,7 +130,7 @@ internal sealed class BlitzcliqueComboPlanner
             // Magnifica returns its attached Xyz. The original target is gone, so
             // the destruction and any summon conditional on it both fail.
             escaped = true;
-            Targets.Add(new(true, true, 8));
+            Targets.Add(new(true, true, 8, EnemyId: target.SwapInto));
             KarmaelLive |= target.SwapInto == 77675029;
             gain -= 3;
             return false;
@@ -118,6 +138,7 @@ internal sealed class BlitzcliqueComboPlanner
         if (target.Own == 0)
         {
             if (target.Monster) EnemyFree++;
+            if (target.EnemyId == Karmael && !Targets.Any(t => t.EnemyId == Karmael)) KarmaelLive = false;
         }
         else
         {
@@ -167,9 +188,13 @@ internal sealed class BlitzcliqueComboPlanner
             yield return ("Set spare Alternator", Alternator);
         if (Free > 0 && Hand.Contains(Kamra) && Ready(Kamra) && Targets.Any(t => t.Own is Prison or Escape or VortexTrooper or GhostOgre or Alternator or PairBear or HideoutCoulomb))
             yield return ("Kamra (hand)", Kamra);
+        if (FutureRoutes && SpellZones > 0 && Hand.Contains(MysticalSpaceTyphoon) &&
+            Targets.Any(t => t.Own == 0 && !t.Monster && t.Value >= 4))
+            yield return ("Mystical Space Typhoon", MysticalSpaceTyphoon);
         if (Hand.Contains(PairBear) && Ready(PairBear) && SpellZones > 0 && Targets.Any(t => t.Monster && t.Own == 0))
             yield return ("Pair Bear Scare!!", PairBear);
-        if (Hand.Contains(ThunderKing) && Targets.Any(t => t.Monster && t.Own == 0))
+        if (Hand.Contains(ThunderKing) && Targets.Any(t => t.Monster && t.Own == 0) &&
+            (!FutureRoutes || BlitzcliqueBotBrain.CanClearGift(Hand, Field.Any(Thunder.Contains), Free, SpellZones, Ready)))
             yield return ("Thunder King tribute", ThunderKing);
         if (EmiPending && Hand.Contains(EmiBlitzclique) && Free > 0) yield return ("Emi trigger", EmiBlitzclique);
         if (Hand.Contains(HideoutCoulomb) && !Coulomb) yield return ("Activate Coulomb", HideoutCoulomb);
@@ -195,7 +220,7 @@ internal sealed class BlitzcliqueComboPlanner
         }
     }
 
-    private bool Play(string label, int id)
+    internal bool Play(string label, int id)
     {
         EmiPending = false; // the optional trigger window closes on the next open action
         if (KarmaelLive && label is "Surge (hand)" or "Grain (hand)" or "Emi trigger" or "Whisker (hand)" or "Kamra (hand)" or "Prison search" or "Pair Bear Scare!!" or "Overvolt")
@@ -223,13 +248,18 @@ internal sealed class BlitzcliqueComboPlanner
                 if (fuel is GhostOgre or VortexTrooper && !Locked) gain += 1.5;
                 if (fuel is Escape or Alternator) Destroy(t => t.Own == 0, targeted: false);
                 break;
+            case "Mystical Space Typhoon":
+                if (!Destroy(t => t.Own == 0 && !t.Monster && t.Value >= 4)) return false;
+                Hand.Remove(id); ToGrave(id); gain -= 1;
+                break;
             case "Pair Bear Scare!!":
                 if (!Destroy(t => t.Monster && t.Own == 0, targeted: false)) return false;
                 Spend(id); Hand.Remove(id); Triggers(false); gain -= 1; break;
             case "Thunder King tribute":
-                var tribute = Targets.Where(t => t.Monster && t.Own == 0).MaxBy(t => t.SwapInto != 0 ? 29 : t.Value)!;
-                Targets.Remove(tribute); Hand.Remove(id); KarmaelLive = false;
-                Targets.Add(new(true, true, 5)); gain += tribute.Value - 6;
+                var tribute = Targets.Where(t => t.Monster && t.Own == 0).MaxBy(t => KarmaelLive && t.EnemyId == Karmael ? 30 : t.SwapInto != 0 ? 29 : t.Value)!;
+                Targets.Remove(tribute); Hand.Remove(id);
+                if (tribute.EnemyId == Karmael && !Targets.Any(t => t.EnemyId == Karmael)) KarmaelLive = false;
+                Targets.Add(new(true, true, 5, EnemyId: ThunderKing)); gain += tribute.Value - 6;
                 if (++Summons == 5) gain -= 14 * Nibiru;
                 break;
             case "Activate Coulomb":
@@ -276,7 +306,8 @@ internal sealed class BlitzcliqueComboPlanner
                 }
                 Spend(id); HandOnly = true;
                 // Only monsters already present when the target was destroyed can trigger.
-                int body = Hand.Where(Thunder.Contains).OrderByDescending(t => t == id || !Ready(t)).First();
+                int body = FutureRoutes && !KarmaelLive && Hand.Contains(ThunderKing) ? ThunderKing :
+                    Hand.Where(Thunder.Contains).OrderByDescending(t => t == id || !Ready(t)).First();
                 Triggers();
                 Summon(body);
                 if (!Hand.Contains(EmiBlitzclique)) EmiPending = false;
@@ -291,13 +322,17 @@ internal sealed class BlitzcliqueComboPlanner
 
     internal (double Bonus, string Line) Forecast(string first)
     {
+        double baseline = FutureRoutes ? NextTurn().Value() : 0;
         int nodes = 0;
         double best = double.NegativeInfinity;
         string line = "";
         var memo = new Dictionary<string, BlitzcliqueExtraRoutes.Route?>();
         void Visit(BlitzcliqueComboPlanner s, int depth, string path)
         {
-            if (depth > 0 && s.gain > best) { best = s.gain; line = path; }
+            double score = s.gain;
+            if (depth > 0 && FutureRoutes)
+                score += Math.Clamp((s.NextTurn().Value() - baseline) * 1.5, -3, 3);
+            if (depth > 0 && score > best) { best = score; line = path; }
             // Compare ending the combo here with converting the current materials
             // before a hand effect closes the Extra Deck. Never assume a removal
             // destroys a card or awards a Blitzclique trigger.
@@ -345,7 +380,9 @@ public sealed partial class BlitzcliqueBotBrain
         Hand = v.Hand.Select(c => c.ID).ToList(), Grave = v.MyGrave.Select(c => c.ID).ToList(),
         Field = v.MyMonsters.Where(c => c.IsFaceup() && !c.IsDisabled()).Select(c => c.ID).ToList(),
         Deck = _deck.Keys.ToDictionary(id => id, id => RemainingInDeck(v, id)), Used = new(_usedEffects),
-        Recovery = RecoveryPressure, FutureRoutes = GenesysRoutes,
+        Recovery = RecoveryPressure, FutureRoutes = GenesysRoutes, OppLp = v.OppLp,
+        BackrowAnswers = v.MySpells.Count(c => !c.IsDisabled() && c.IsCode(ForbiddenChalice, InfiniteImpermanence, MysticalSpaceTyphoon)),
+        StrokeReady = v.MySpells.Any(c => !c.IsDisabled() && c.IsCode(ReturnStroke)),
         OgreFuel = GenesysRoutes && RecoveryPressure >= 2 && v.InHand(Kamra) && !v.OppMonsters.Any() && !_searchLocked,
         BanishInstead = v.BanishInstead, HandOnly = _handOnly, Extra = v.Extra,
         ArkTarget = v.OppMonsters.Any(c => c.IsFaceup() && c.IsSpecialSummoned && c.IsAttack()),
@@ -365,7 +402,7 @@ public sealed partial class BlitzcliqueBotBrain
             (c.CurrentCoordinates.Location & (int)CardLocation.MonsterZone) != 0, c.IsFaceup(),
             v.MyField.Contains(c) && c.IsCode(Alternator, GhostOgre, PairBear, HideoutCoulomb) ? KamraCost(c, v) : DestroyScore(c, v, true),
             v.MyField.Contains(c) ? c.ID : 0,
-            Planning.ChainResolution.SwapTarget(c)))
+            Planning.ChainResolution.SwapTarget(c), v.MyField.Contains(c) ? 0 : c.ID))
             .Where(t => t.Value > 0).ToList()
     };
 }

@@ -152,6 +152,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 {
                     // Crackle is only offered against a monster effect on their field.
                     // Bound its value without naming a target for Chalice or Breakaway.
+                    if (_tracker.PossibleMonster.ID > 0)
+                        why += $", possible {Name(_tracker.PossibleMonster)} from field change, not confirmed";
                     var possible = view.OppMonsters.Where(c => c.IsFaceup() && c.HasType(CardType.Effect)).ToArray();
                     if (possible.Length > 0 && possible.All(c => !Planning.ChainResolution.CanSwap(c) &&
                         DestroyScore(c, view, false) >= 4))
@@ -287,6 +289,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         /// <summary>How dangerous the current opponent activation is, from public information only.</summary>
         private double ActivationThreat(DynamicCard activator, View view, BotStateHeader header, out string why)
         {
+            if (activator.IsCode(Planning.ChainResolution.TwinTwisters))
+                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, view.BanishInstead, out why);
             var reasons = new List<string>();
             double threat;
             ThreatRole role = ThreatRole.Minor;

@@ -26,6 +26,7 @@ namespace BotTest.Game.AI.Planning
         StepTags Tags(TStep step);
         string Describe(TStep step);
         double Evaluate(TState state);
+        double FollowUp(TState state) => 0;
         bool SummonProtected(TState after) => false;
         int Summoned(TStep step) => StepTagRules.IsSummon(Tags(step)) ? 1 : 0;
         double AfterWipe(TState before, TState after) => Evaluate(before);
@@ -115,6 +116,12 @@ namespace BotTest.Game.AI.Planning
                     Record(early, hand.Probability * (1 - hold));
                     Record(patient with { Label = "held: " + patient.Label }, hand.Probability * hold);
                 }
+            }
+            // Only credit the projected end board on branches where the route survives.
+            if (line.Steps.Count > 0 && line.Value < 100 && chances.Any(p => p.Value >= options.MinChance && p.Value > 0))
+            {
+                double survives = Math.Clamp(1 - outcomes.Sum(o => o.Chance), 0, 1);
+                value += survives * (adapter.FollowUp(line.States[^1]) - adapter.FollowUp(line.States[0]));
             }
             return new(line, value, outcomes);
 

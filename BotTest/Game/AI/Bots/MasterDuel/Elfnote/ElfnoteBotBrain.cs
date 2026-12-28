@@ -323,6 +323,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                 OppHandCount = view.OppHandCount,
                 OppMonsters = view.OppMonsters,
                 OppSpells = view.OppSpells,
+                OurField = view.MyMonsters.Concat(view.MySpells),
                 OppGrave = view.OppGrave,
                 OppBanished = view.OppBanished,
                 OpponentChained = OpponentChained(header),

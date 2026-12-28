@@ -47,6 +47,8 @@ O ZIP do macOS não é notarizado. Se o macOS bloquear a abertura, confirme a or
 
 Abra o **OmegaLauncher** sempre que for jogar. Ele consulta a última release estável no GitHub, baixa o ZIP da sua plataforma e confere o SHA-256 antes de instalar. Se o GitHub estiver indisponível ou o download falhar na verificação, o launcher abre a versão instalada. A atualização ocorre antes de abrir o painel. Decklists salvas e ajustes de pontos Genesys ficam na pasta de dados do usuário.
 
+Para confirmar a atualização, confira a versão da IA no painel depois de reabrir o launcher. Se houver um duelo em andamento, termine a partida antes de fechar o painel e encerrar o launcher. Abrir o BotTest diretamente pula a consulta de atualizações.
+
 Se você usa a v0.1.0, baixe e extraia a release atual uma vez para obter o launcher.
 
 ## Requisitos para compilar

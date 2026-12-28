@@ -57,6 +57,7 @@ namespace BotTest.Game.AI.Brains
         public int OppHandCount { get; init; }
         /// <summary>Opponent cards on the field; face-down cards may carry ID 0.</summary>
         public IReadOnlyList<DynamicCard> OppMonsters { get; init; } = Array.Empty<DynamicCard>();
+        public IEnumerable<DynamicCard> OurField { get; init; } = Array.Empty<DynamicCard>();
         public IReadOnlyList<DynamicCard> OppSpells { get; init; } = Array.Empty<DynamicCard>();
         public IReadOnlyList<DynamicCard> OppGrave { get; init; } = Array.Empty<DynamicCard>();
         public IReadOnlyList<DynamicCard> OppBanished { get; init; } = Array.Empty<DynamicCard>();
@@ -85,6 +86,7 @@ namespace BotTest.Game.AI.Brains
 
         private readonly ChainEvidence _chain = new();
         public DynamicCard Activator => _chain.Source;
+        internal DynamicCard PossibleMonster => _chain.PossibleMonster;
 
         // Keep identity and coordinates across cost prompts. A later prompt can
         // contain a different copy, an alternate artwork or a reused zone.

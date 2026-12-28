@@ -10,6 +10,8 @@ internal sealed class ChainEvidence
     private Dictionary<(int, int, int), DynamicCard> previous = new();
     private static (int, int, int) Slot(DynamicCard c) => (c.ID, c.CurrentCoordinates.Location, c.CurrentCoordinates.Sequence);
     internal DynamicCard Source { get; private set; }
+    // A new body is only a hypothesis. It must never drive a targeted response.
+    internal DynamicCard PossibleMonster { get; private set; }
     internal int Window { get; private set; }
     private bool open;
     private readonly List<(int, int, int)> links = new();
@@ -24,7 +26,7 @@ internal sealed class ChainEvidence
     }
     private HashSet<int> setZones = new();
     internal void Clear() { setZones.Clear(); ClearEvidence(); }
-    private void ClearEvidence() { previous.Clear(); links.Clear(); Detached.Clear(); Source = default; Fresh = open = false; Window = 0; }
+    private void ClearEvidence() { previous.Clear(); links.Clear(); Detached.Clear(); Source = PossibleMonster = default; Fresh = open = false; Window = 0; }
 
     private static IEnumerable<CardCoordinate> OwnTargets(DynamicCard c) =>
         c.ChainOnlyOwnTargets ?? Array.Empty<CardCoordinate>();
@@ -60,6 +62,10 @@ internal sealed class ChainEvidence
             (!previous.TryGetValue(Slot(c), out var old) || OwnTargets(c).Except(OwnTargets(old)).Any())).ToList();
         var targets = cards.Where(c => Targets(c).Any() &&
             (!previous.TryGetValue(Slot(c), out var old) || Targets(c).Except(Targets(old)).Any())).ToList();
+        // Omega sometimes exposes only the incoming edge on one of our cards.
+        var incoming = obs.OurField.SelectMany(c => c.CurrentChainTargets ?? Array.Empty<CardCoordinate>()).ToHashSet();
+        var inverse = field.Where(c => incoming.Contains(c.CurrentCoordinates) &&
+            (marked.Count == 0 || marked.Contains(c))).ToArray();
         var revealed = field.Where(c => !previous.ContainsKey(Slot(c))).ToList();
         var prior = Source;
         // A face-up hand trap paid to the GY can be the only visible link.
@@ -79,8 +85,12 @@ internal sealed class ChainEvidence
         var retained = links.Count > 0 && obs.OpponentChained && !obs.AtIdle
             ? marked.FirstOrDefault(c => Slot(c) == links[^1]) : default;
         bool directed = outgoing.Count == 1 && (added.Count == 0 || added.Contains(outgoing[0]));
-        Fresh = added.Count == 1 || paid.Count == 1 || directed || targets.Count == 1;
+        bool confirmedInverse = inverse.Length == 1 && obs.OpponentChained && !obs.AtIdle &&
+            outgoing.Count == 0 && paid.Count == 0 && added.Count == 0 && graveLinks.Count == 0 &&
+            (flipped.Count == 0 || flipped.Contains(inverse[0]));
+        Fresh = confirmedInverse && (!open || Slot(inverse[0]) != Slot(prior)) || added.Count == 1 || paid.Count == 1 || directed || targets.Count == 1;
         Source = added.Count == 1 ? added[0] : paid.Count == 1 ? paid[0] : directed ? outgoing[0] :
+            confirmedInverse ? inverse[0] :
             uniqueFlip ? turnedUp[0] :
             targets.Count == 1 && (added.Count == 0 || added.Contains(targets[0])) ? targets[0] :
             obs.OpponentChained && !obs.AtIdle && flipped.Count == 1 && added.Count == 0 ? flipped[0] :
@@ -92,6 +102,13 @@ internal sealed class ChainEvidence
                     (c.CurrentCoordinates.Location & (int)CardLocation.SpellZone) != 0 && !Planning.ChainResolution.Persistent(c)))
                 : default;
         if (obs.AtIdle) { Source = default; Fresh = false; }
+        PossibleMonster = default;
+        if (Source.ID == 0 && !obs.NewTurn && !obs.AtIdle && obs.OpponentChained &&
+            marked.Count == 0 && paid.Count == 0 && outgoing.Count == 0 && targets.Count == 0 &&
+            graveLinks.Count == 0 && revealed.Count == 1 && revealed[0].HasType(CardType.Monster) &&
+            revealed[0].HasType(CardType.Effect) && !revealed[0].IsDisabled() &&
+            previous.Values.Any(c => c.HasType(CardType.Monster)))
+            PossibleMonster = revealed[0];
         if (Source.ID > 0 && marked.Any(c => Slot(c) == Slot(Source)))
         {
             links.Remove(Slot(Source));

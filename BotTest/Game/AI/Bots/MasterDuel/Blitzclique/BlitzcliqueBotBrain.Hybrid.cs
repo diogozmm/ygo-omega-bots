@@ -161,6 +161,13 @@ public sealed partial class BlitzcliqueBotBrain
         _ => 0
     };
 
+    internal static bool CanClearGift(IEnumerable<int> hand, bool thunder, int free, int spellZones,
+        Func<int, int, bool> ready) =>
+        free > 0 && hand.Contains(SurgeBlitzclique) && ready(SurgeBlitzclique, 0) ||
+        spellZones > 0 && (hand.Contains(PairBear) && ready(PairBear, 0) ||
+            hand.Contains(Overvolt) && ready(Overvolt, 0) ||
+            thunder && hand.Contains(Breakaway) && ready(Breakaway, 0));
+
     private IEnumerable<IdleCandidate> HybridActions(IdleCmdData state, View v, BotStateHeader header)
     {
         bool live = LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent);
@@ -201,8 +208,8 @@ public sealed partial class BlitzcliqueBotBrain
         if (monster && (state.SpecialSummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c =>
             c.IsCode(ThunderKing) && (c.CurrentCoordinates.Location & (int)CardLocation.Hand) != 0) is { ID: ThunderKing } kaiju)
         {
-            bool answer = v.InHand(SurgeBlitzclique) && !Used(SurgeBlitzclique, 0) || (v.InHand(PairBear) || v.InHand(Overvolt))
-                || v.InHand(Breakaway) && v.ThundersOnField > 0;
+            bool answer = CanClearGift(v.Hand.Select(c => c.ID), v.ThundersOnField > 0, v.FreeMonsterZones,
+                5 - v.MySpells.Count(c => c.CurrentCoordinates.Sequence < 5), (id, effect) => !Used(id, effect));
             if (answer)
                 yield return new(live || swap ? 132 : 88, "Thunder King tribute", "remove the boss before spending a monster effect",
                     () => { _pending = Pending.Kaiju; return kaiju.SpecialSummon(); });

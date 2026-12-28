@@ -48,7 +48,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         public bool SearchLocked;
         public bool SummonPunished;
         public bool GoingFirst = true;
-        public int Lp = 8000;
+        public int Lp = 8000, OppLp = 8000;
+        public bool OppBlocker, NervedoScale;
 
         public bool InHand(int id) => Hand.Contains(id);
         public bool InDeck(int id) => Deck.GetValueOrDefault(id) > 0;
@@ -66,7 +67,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 GustavReady = GustavReady, PendulumUsed = PendulumUsed, Low = Low, High = High, Summons = Summons,
                 NervedoExtra = NervedoExtra, JupredoExtra = JupredoExtra, BeyondUp = BeyondUp,
                 CoreInProgress = CoreInProgress, ControlArtmageCard = ControlArtmageCard, ControlDoomZOrElfnote = ControlDoomZOrElfnote,
-                SearchLocked = SearchLocked, SummonPunished = SummonPunished, GoingFirst = GoingFirst, Lp = Lp
+                SearchLocked = SearchLocked, SummonPunished = SummonPunished, GoingFirst = GoingFirst, Lp = Lp,
+                OppLp = OppLp, OppBlocker = OppBlocker, NervedoScale = NervedoScale
             };
             change(copy);
             return copy;

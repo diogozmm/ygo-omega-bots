@@ -366,6 +366,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 OppHandCount = view.OppHandCount,
                 OppMonsters = view.OppMonsters,
                 OppSpells = view.OppSpells,
+                OurField = view.MyMonsters.Concat(view.MySpells),
                 OppGrave = view.OppGrave,
                 OppBanished = view.OppBanished,
                 OpponentChained = OpponentChained(header),
@@ -481,7 +482,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 SearchLocked = _searchLocked,
                 SummonPunished = _summonPunished,
                 GoingFirst = _wentFirst != false,
-                Lp = view.MyLp
+                Lp = view.MyLp, OppLp = view.OppLp, OppBlocker = view.OppMonsters.Count > 0,
+                NervedoScale = view.MySpells.Any(c => c.IsCode(Nervedo) && c.IsFaceup() && !c.IsDisabled())
             };
             foreach (int id in _variant.MainDeck.Keys)
                 input.Deck[id] = RemainingInDeck(view, id);

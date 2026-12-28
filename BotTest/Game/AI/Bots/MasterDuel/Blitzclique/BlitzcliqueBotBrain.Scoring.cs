@@ -194,7 +194,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         private double SummonFromHandValue(DynamicCard card, View view, BotStateHeader header)
         {
             if (card.IsCode(ThunderKing))
-                return view.OppMonsters.Any(c => c.IsCode(Karmael)) ? 1 : 8;
+                return LiveKarmael(view.OppMonsters, view.OppGrave.Count, _karmaelSpent) ? 1 : 8;
             if (_pending == Pending.WhiskerSummon && card.IsCode(WhiskerBlitzclique))
                 return 100;
 

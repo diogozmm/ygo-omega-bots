@@ -21,6 +21,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
 
         public string Describe(PlanStep step) => step.Describe();
 
+        public double FollowUp(Sim s) => TurnOutlook.From(s.Spells.Count(x => !x.FaceUp && x.Id is DmgCardId.DarkMagicTalisman or DmgCardId.MagicianNavigation),
+            s.Hand.Count(id => id == DmgCardId.MagiciansSouls || id == DmgCardId.ChocolateMagicianGirl),
+            s.Grave.Contains(DmgCardId.MagicianNavigation) && s.Mons.Any(x => x.Id == DmgCardId.DarkMagicianId && !x.Stolen) ? 1 : 0,
+            s.Mons.Where(x => x.FaceUp && !x.Stolen).Select(x => x.Attack(s)), s.OppLp,
+            s.Opp.Any(c => c.Monster && c.Value > 0)).Value();
+
         public double Evaluate(Sim state) => DmgPlanner.Evaluate(state, _ctx);
 
         public Sim Interrupt(Sim before, Sim after, PlanStep step) => DmgPlanner.Interrupt(before, after, step);

@@ -8,6 +8,38 @@ namespace BotTest.Game.AI.Planning;
 // never evidence that the opponent has activated it.
 internal static class ChainResolution
 {
+    internal const int TwinTwisters = 43898403;
+
+    internal static double TwisterThreat(DynamicCard source, IEnumerable<DynamicCard> spells,
+        bool banishing, out string why)
+    {
+        var declared = (source.ChainOnlyOwnTargets is { Length: > 0 } outgoing ? outgoing :
+            source.CurrentChainTargets ?? Array.Empty<CardCoordinate>()).ToHashSet();
+        var ours = spells.Where(c => declared.Contains(c.CurrentCoordinates) ||
+            (c.CurrentChainTargets?.Contains(source.CurrentCoordinates) ?? false))
+            .DistinctBy(c => c.CurrentCoordinates).ToArray();
+        if (ours.Length > 2 || declared.Count > 2 || ours.Length == 0 && declared.Count == 0)
+        {
+            why = "Twin Twisters: targets unconfirmed";
+            return 5;
+        }
+        double loss = 0;
+        var details = new List<string>();
+        foreach (var c in ours)
+        {
+            // A resolving one-shot spell normally leaves anyway. Continuous cards must survive.
+            bool disposable = c.HasStatus(Status.Chaining) && !Persistent(c);
+            bool recoverable = !banishing && c.ID is 59921227 or 23526128 or 64049762 or 37654623 or 27412542 or 53417695
+                or 13068112 or 54171327 or 48340269 or 59062857 or 7922915 or 36709484;
+            double cost = disposable || c.HasStatus(Status.DestroyConfirmed | Status.LeaveConfirmed) ? 0 :
+                c.IsDisabled() ? 1 : recoverable ? 2 : Persistent(c) ? 5 : 4;
+            loss += cost;
+            details.Add($"{c.ID} zone {c.CurrentCoordinates.Sequence}: {cost:0}" + (recoverable ? " (GY potential)" : ""));
+        }
+        why = $"Twin Twisters: {ours.Length} own target(s) " + string.Join(", ", details);
+        return loss == 0 ? 0 : Math.Min(10, loss + 1);
+    }
+
     internal const int Karmael = 77675029, Magnifica = 59242457;
     internal enum Effect { Resolve, Negate, Remove, Replace, Swap, Support }
     internal readonly record struct Link(Effect Effect, int Target = -1, bool NeedsField = false);

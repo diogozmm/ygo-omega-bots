@@ -46,6 +46,8 @@ The macOS ZIP is distributed without Apple notarization. If macOS blocks the exe
 
 Open **OmegaLauncher** each time you play. It checks the latest stable GitHub release at startup, downloads the ZIP for your platform, and verifies its SHA-256 before installing it. If GitHub is unreachable or the download fails verification, the launcher opens the installed version. An update runs before the dashboard starts. Saved decklists and Genesys point overrides stay in your local user data.
 
+Check the AI version in the dashboard after restarting the launcher to confirm the update. Finish any active duel before closing the dashboard and quitting the launcher. Running BotTest directly skips the update check.
+
 If you have v0.1.0, download and extract the current release once to get the launcher.
 
 ## Start a duel

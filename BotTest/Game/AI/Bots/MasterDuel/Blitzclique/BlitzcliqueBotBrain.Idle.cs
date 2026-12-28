@@ -70,6 +70,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     $"opp field: {view.OppField.Count()} card(s), opp hand {view.OppHandCount} | matchup {_matchup} | likely interruptions: {_opponentModel.Explain()}");
             }
 
+            if (GenesysRoutes && _idleActions == 1)
+            {
+                var outlook = Combo(view).NextTurn();
+                Log(header, "OUTLOOK", $"Opening estimate: {outlook.Answers} answers, {outlook.Starters} starters, {outlook.Recoveries} grave options, {outlook.Counterattack} potential ATK after one response.");
+            }
             var (candidates, forecasts, ranked) = RankActions(state, view, header);
             if (candidates.Count == 0) LogExtra(state, view, header, candidates, "leave phase", 0);
             if (candidates.Count > 0)
@@ -159,6 +164,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 candidates.Any(c => c.Label == $"Normal Summon {Name(lastThunder[0])}" && c.Score < 100 &&
                     !c.Reason.StartsWith("prepare Extra:")) &&
                 !DirectFinish(view, lastThunder[0]) && !LiveKarmael(view.OppMonsters, view.OppGrave.Count, _karmaelSpent);
+            bool established = GenesysRoutes && header.CurrentTurn >= 2 &&
+                (DuelPhase)header.CurrentPhase == DuelPhase.Main1 && view.OppMonsters.Any(c => c.IsFaceup()) &&
+                view.OppSpells.Any(c => c.IsFacedown()) && view.MyMonsters.Count == 0 &&
+                candidates.Any(c => c.Label.StartsWith("Normal Summon ") || c.Label is "Activate Coulomb" or "Activate Steppleader" or "Prison search");
             var options = candidates.Select((candidate, i) =>
             {
                 var (tags, loss, locked) = ActionProfile(candidate.Label);
@@ -166,6 +175,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 double score = candidate.Score + (openingDraw ? 0 : forecasts[i].Bonus) + KarmaelAdjustment(candidate.Label, view);
                 if (plan.Id > 0 && candidate.Label is "Activate Coulomb" or "Coulomb effect")
                     score = Math.Max(score, plan.Score + 10);
+                if (established && candidate.Label == "Mystical Space Typhoon")
+                    score = Math.Max(score, 107); // force a set response before exposing the first body
                 if (conserveNormal && candidate.Label == "Steppleader effect")
                     score = Math.Max(score, 98);
                 if (GenesysRoutes && candidate.Label == _followUp && !openingDraw && score >= 40 &&

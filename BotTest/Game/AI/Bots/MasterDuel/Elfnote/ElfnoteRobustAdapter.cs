@@ -22,6 +22,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
 
         public string Describe(PlanStep step) => step.Describe();
 
+        public double FollowUp(Sim s) => TurnOutlook.From(s.Sets.Count(id => id is ElfnoteCardId.InfiniteImpermanence or ElfnoteCardId.Typhoon),
+            s.Hand.Count(ElfnoteCardId.IsElfnoteMonster),
+            (s.Rhap && s.Grave.Any(ElfnoteCardId.IsElfnoteMonster) ? 1 : 0) +
+            (s.Grave.Contains(ElfnoteCardId.MediusThePure) && s.Hand.Count > 0 ? 1 : 0),
+            s.Mons.Where(x => !x.FaceDown).Select(x => ElfnoteCardId.Attack(x.Id)), _ctx.OppLp,
+            s.Opp.Any(c => c.Monster && c.Value > 0)).Value();
+
         public double Evaluate(Sim state) => ElfnotePlanner.Evaluate(state, _ctx);
 
         public Sim Interrupt(Sim before, Sim after, PlanStep step) => ElfnotePlanner.Interrupt(before, after, step);

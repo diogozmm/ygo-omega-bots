@@ -335,6 +335,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
 
         private double ActivationThreat(DynamicCard activator, View view, BotStateHeader header, out string why)
         {
+            if (activator.IsCode(Planning.ChainResolution.TwinTwisters))
+                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, _shifter.Active(header.CurrentTurn), out why);
             var reasons = new List<string>();
             double threat;
             ThreatRole role = ThreatRole.Minor;

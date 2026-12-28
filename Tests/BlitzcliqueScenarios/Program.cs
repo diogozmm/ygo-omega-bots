@@ -684,6 +684,51 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
         "13:53 save Chalice without a follow-up");
     stuck.Hand.Add(Card(BC.SurgeBlitzclique)); stuckCmd.ActivableCards = stuck.Hand.ToArray();
     Check(First(stuckCmd, stuck) == "Chalice on Karmael", "protect a real follow-up against Karmael");
+    var second28 = new BotStateHeader { CurrentTurn = 2, CurrentPhase = (int)DuelPhase.Main1 };
+    var hidden28 = Card(0, CardLocation.SpellZone, 1); hidden28.Position = (byte)CardPosition.FaceDownDefence;
+    var breaker28 = Card(BC.MysticalSpaceTyphoon);
+    var grain28 = Card(BC.GrainBlitzclique); grain28.Type = (int)CardType.Monster; grain28.Race = (int)CardRace.Thunder;
+    grain28.Attack = 1200; grain28.Level = 2;
+    var board28 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, OppMonsters = { mag, boss },
+        OppGrave = { Card(43863925, CardLocation.Grave, 1) }, OppSpells = { hidden28 },
+        Hand = { grain28, breaker28, Card(BC.HideoutCoulomb) } };
+    var cmd28 = new IdleCmdData { ActivableCards = new[] { breaker28, board28.Hand[2] }, SummonableCards = new[] { grain28 }, CanBattlePhase = true };
+    string Opening28() => brain.RankActions(cmd28, board28, second28).Ranking.First().Option.Label;
+    Check(Opening28() == "Mystical Space Typhoon", "second into Karmael, Magnifica and possible Returnia: clear set before committing");
+    cmd28.ActivableCards = new[] { board28.Hand[2] };
+    Check(Opening28() != "Mystical Space Typhoon", "cannot spend a breaker missing from current offers");
+    board28.Hand.Add(chalice); board28.Hand.Add(Card(BC.SurgeBlitzclique));
+    cmd28.ActivableCards = board28.Hand.ToArray();
+    Check(Opening28() == "Chalice on Karmael", "protect follow-up from known replacement before blind removal");
+    var tribute28 = new BlitzcliqueComboPlanner { KarmaelLive = true, Hand = { BC.ThunderKing },
+        Targets = { new(true, true, 8, SwapInto: 42741437, EnemyId: 59242457) } };
+    Check(tribute28.Play("Thunder King tribute", BC.ThunderKing) && tribute28.KarmaelLive,
+        "tributing Magnifica alone cannot turn off Karmael");
+    var clear28 = new BlitzcliqueComboPlanner { KarmaelLive = true, Hand = { BC.ThunderKing },
+        Targets = { new(true, true, 8, SwapInto: 42741437, EnemyId: 59242457), new(true, true, 8, EnemyId: 77675029) } };
+    Check(clear28.Play("Thunder King tribute", BC.ThunderKing) && !clear28.KarmaelLive &&
+        clear28.Targets.Any(x => x.EnemyId == 59242457), "tribute live Karmael before a replaceable payoff");
+    var hand28 = new BlitzcliqueComboPlanner { FutureRoutes = true, Hand = { BC.ThunderKing, BC.Steppleader, BC.EmiBlitzclique, BC.GhostOgre, BC.GrainBlitzclique },
+        Targets = { new(true, true, 8, EnemyId: 77675029) } };
+    Check(hand28.Forecast("Thunder King tribute").Line == "", "12:23 skip gifting Thunder King without follow-up removal");
+    hand28.Hand.Add(BC.PairBear);
+    Check(hand28.Forecast("Thunder King tribute").Line.StartsWith("Thunder King tribute"), "usable Pair Bear permits tribute");
+    hand28.Used.Add(BC.PairBear * 16);
+    Check(hand28.Forecast("Thunder King tribute").Line == "", "spent Pair Bear cannot clear gift");
+    var surge28 = new BlitzcliqueComboPlanner { FutureRoutes = true, Hand = { BC.ThunderKing, BC.SurgeBlitzclique },
+        Targets = { new(true, true, 8, EnemyId: 42741437) } };
+    Check(surge28.Play("Surge (hand)", BC.SurgeBlitzclique) && surge28.Field.Contains(BC.ThunderKing) &&
+        surge28.Hand.Contains(BC.SurgeBlitzclique), "12:27 keep Thunder King as own attacker after Surge");
+    var unguarded28 = TurnOutlook.From(0, 0, 0, new[] { 3000, 1200 }, 4000);
+    var protected28 = TurnOutlook.From(1, 1, 1, new[] { 3000, 1200 }, 4000);
+    Check(unguarded28.Counterattack == 1200 && protected28.Counterattack == 4200 &&
+        protected28.Value() > unguarded28.Value(), "counterattack after a forced response rewards protection and follow-up");
+    Check(protected28.Value() > (protected28 with { Blocked = true }).Value(), "do not count an open-field finish through a blocker");
+    var reserve28 = new BlitzcliqueComboPlanner { Grave = { BC.ReturnStroke, BC.EmiBlitzclique },
+        Hand = { BC.GhostOgre, BC.GhostOgre, BC.Prison }, Field = { BC.SurgeBlitzclique }, StrokeReady = true };
+    Check(reserve28.NextTurn() is { Answers: 2, Starters: 1, Recoveries: 1 }, "count distinct interactions, grave recovery and retained starter");
+    reserve28.GraveRisk = true;
+    Check(reserve28.NextTurn().Recoveries == 0, "do not rely on unsafe grave access");
     var tuner = Card(BC.GhostOgre); tuner.Level = 3; tuner.Type = (int)(CardType.Monster | CardType.Tuner);
     var ladder = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, Hand = { tuner, Card(BC.Overvolt) },
         Extra = new[] { BC.PrimaDonna, BC.CoralDragon, BC.Gymir, BC.Shatranga },
@@ -882,6 +927,34 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     replay.MySpells.Add(stroke);
     cyclone.CurrentChainTargets = new[] { stroke.CurrentCoordinates };
     Check(BlitzcliqueBotBrain.CycloneThreat(cyclone, replay) == 10, "Cyclone targeting Return Stroke is urgent");
+    var twin28 = Card(43898403, CardLocation.SpellZone, 1);
+    twin28.Type = (int)(CardType.Spell | CardType.QuickPlay);
+    var alt28 = Card(BC.Alternator, CardLocation.SpellZone); alt28.CurrentCoordinates.Sequence = 1;
+    var mst28 = Card(BC.MysticalSpaceTyphoon, CardLocation.SpellZone); mst28.CurrentCoordinates.Sequence = 2;
+    var defenses28 = new[] { stroke, alt28, mst28 };
+    double Loss28(bool banish = false) => ChainResolution.TwisterThreat(twin28, defenses28, banish, out _);
+    Check(OpponentKnowledge.NameOf(twin28.ID) == "Twin Twisters" && Loss28() == 5, "Twin Twisters: unknown targets remain uncertain");
+    twin28.ChainOnlyOwnTargets = new[] { stroke.CurrentCoordinates, alt28.CurrentCoordinates };
+    Check(Loss28() < Loss28(true), "Twin Twisters: grave value disappears under Shifter");
+    twin28.ChainOnlyOwnTargets = new[] { mst28.CurrentCoordinates, alt28.CurrentCoordinates };
+    Check(Loss28() == 7, "Twin Twisters: two live targets count separately");
+    defenses28[2].Status = (int)Status.Chaining;
+    Check(Loss28() == 3, "Twin Twisters: resolving one-shot card is expendable");
+    twin28.ChainOnlyOwnTargets = new[] { hidden28.CurrentCoordinates };
+    Check(Loss28() == 0, "Twin Twisters: same slot on opposite controller does not threaten our card");
+    twin28.ChainOnlyOwnTargets = null!;
+    defenses28[0].CurrentChainTargets = new[] { twin28.CurrentCoordinates };
+    Check(Loss28() == 3, "Twin Twisters: recover target from incoming edge");
+    var tracking28 = new ChainEvidence();
+    var stella28 = Card(43863925, CardLocation.MonsterZone, 1);
+    stella28.Type = (int)(CardType.Monster | CardType.Effect); stella28.CurrentCoordinates.Sequence = 3;
+    var martha28 = Card(37343995, CardLocation.MonsterZone, 1); martha28.Type = stella28.Type;
+    tracking28.Observe(new InterruptionObservation { AtIdle = true, OppMonsters = new[] { martha28 } });
+    tracking28.Observe(new InterruptionObservation { OpponentChained = true, OppMonsters = new[] { martha28, stella28 } });
+    Check(tracking28.PossibleMonster.ID == stella28.ID && tracking28.Source.ID == 0, "Stella after Martha is a hypothesis, not targeting permission");
+    tracking28.Observe(new InterruptionObservation { OpponentChained = true, OppSpells = new[] { twin28 },
+        OppMonsters = new[] { martha28, stella28 }, OurField = defenses28 });
+    Check(tracking28.Source.ID == twin28.ID && tracking28.PossibleMonster.ID == 0, "unique reverse edge displaces unconfirmed Stella");
     var spentBoss = boss; spentBoss.Overlays = Array.Empty<int>();
     Check(!BlitzcliqueBotBrain.LiveKarmael(new[] { spentBoss }, 2, false), "re-evaluate Karmael after last detach");
     rank8.OppMonsters.Clear(); rank8.Hand = new() { whisker, Card(BC.Steppleader) };

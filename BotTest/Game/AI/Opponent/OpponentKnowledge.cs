@@ -142,6 +142,7 @@ namespace BotTest.Game.AI.Opponent
             [59242457] = new("Exosisters Magnifica", Matchup.Exosister, ThreatRole.BoardThreat, 9),
 
             // ---------------- Generic hand traps / staples seen against us ----------------
+            [43898403] = new("Twin Twisters", Matchup.Unknown, ThreatRole.BoardThreat, 6),
             [14558127] = new("Ash Blossom & Joyous Spring", Matchup.Unknown, ThreatRole.HandTrap, 5),
             [59438930] = new("Ghost Ogre & Snow Rabbit", Matchup.Unknown, ThreatRole.HandTrap, 5),
             [10045474] = new("Infinite Impermanence", Matchup.Unknown, ThreatRole.HandTrap, 5),

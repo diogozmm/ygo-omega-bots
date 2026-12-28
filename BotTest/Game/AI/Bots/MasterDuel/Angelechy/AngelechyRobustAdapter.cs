@@ -23,6 +23,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         public string Describe(PlanStep step) => step.Describe();
 
+        public double FollowUp(Sim s) => TurnOutlook.From(s.Sets.Count(x => AngelechyCardId.IsTrap(x.Id)),
+            s.Hand.Count(AngelechyCardId.IsAngelechySpellTrap),
+            s.Grave.Distinct().Count(id => id is AngelechyCardId.StrategyScore or AngelechyCardId.Disturbance or AngelechyCardId.BrilliantMove),
+            s.Mons.Where(x => !x.Temp).Select(x => x.LiveAttack ?? AngelechyCardId.Attack(x.Id)), _ctx.OppLp,
+            s.Opp.Any(c => c.Monster && c.Value > 0)).Value();
+
         public double Evaluate(Sim state) => AngelechyPlanner.Evaluate(state, _ctx);
 
         public Sim Interrupt(Sim before, Sim after, PlanStep step) => AngelechyPlanner.Interrupt(before, after, step);
