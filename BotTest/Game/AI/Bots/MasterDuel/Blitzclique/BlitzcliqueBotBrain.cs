@@ -142,6 +142,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         internal sealed class View
         {
+            public DynamicCard Attacker;
+            public DynamicCard Defender;
             public List<DynamicCard> Hand = new();
             public List<DynamicCard> MyMonsters = new();
             public List<DynamicCard> MySpells = new();
@@ -193,6 +195,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 OppBanished = (await field.GetCardsInLocation(CardLocation.Removed, 1)).Select(Mask).ToList(),
                 // Hidden zones: only their size is public.
                 OppHandCount = info.EnemySide.Hand?.Length ?? 0,
+                Attacker = info.EnemySide.HasBattlingMonster ? Mask(info.EnemySide.BattlingMonster) : default,
+                Defender = info.OwnSide.HasBattlingMonster ? info.OwnSide.BattlingMonster : default,
                 MyLp = info.OwnSide.LifePoints,
                 OppLp = info.EnemySide.LifePoints,
                 Extra = info.OwnSide.Extra ?? Array.Empty<int>(),
@@ -288,6 +292,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 _usedEffects.Clear();
                 _clearForLethal = false;
                 _ogrePayment = false;
+                _bounceCost = default;
                 _finishBodies = 0;
                 _karmaelSpent = _handOnly = false;
                 _attempts.Clear();
@@ -316,7 +321,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         private void ResetDuel(string reason)
         {
-            _shifterUntil = _shifterGraveCount = 0;
             _botPlayer = -1;
             _wentFirst = null;
             _idleSeen = false;
@@ -380,7 +384,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 MyHand = view.Hand.Select(card => card.ID).ToList(),
                 AfterStep = _currentOpener
             });
-            ObserveShifter(view, header.CurrentTurn, OpponentChained(header));
+            view.BanishInstead = _tracker.Shifter.Active(header.CurrentTurn);
             if (events.Any()) _followUp = null;
             foreach (var e in events)
             {

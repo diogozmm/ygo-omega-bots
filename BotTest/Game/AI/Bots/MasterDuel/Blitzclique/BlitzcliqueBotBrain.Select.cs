@@ -75,6 +75,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     return new byte[] { (byte)Array.FindIndex(cards, c => c.ID == route.Id) };
                 }
             }
+            if (_pending == Pending.BreakawayDestroy && _bounceCost.ID > 0 &&
+                hint is DHint.RTOHAND or DHint.TARGET && cards.All(IsMine))
+            {
+                int cost = Array.FindIndex(cards, c => c.ID == _bounceCost.ID &&
+                    c.CurrentCoordinates.Equals(_bounceCost.CurrentCoordinates));
+                _bounceCost = default;
+                if (cost >= 0) return new byte[] { (byte)cost };
+            }
             int pinned = _tracker.TargetIndex(_pendingCard, cards, hint, minimum);
             if (pinned >= 0)
             {
@@ -126,7 +134,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     c => IsMine(c) ? -20 : ThreatOf(Mask(c), view) + Planning.DefensiveSimulator.RemovalGain(c, view.OppMonsters, view.MyMonsters, view.MyLp, _karmaelSpent || view.OppGrave.Count == 0) + (c.IsCode(Karmael, ThunderKing) ? 5 : 0)
                         + (Planning.ChainResolution.CanSwap(c) && _pendingCard is Dingirsu or Drastrius ? 15 : 0),
                 DHint.ATOHAND when _pending == Pending.AlternatorSearch && IsOpponentTurn(header) &&
-                    view.MyMonsters.Count == 0 && !view.InHand(CrackleBlitzclique) && !Used(CrackleBlitzclique, 0) =>
+                    !view.InHand(CrackleBlitzclique) && !Used(CrackleBlitzclique, 0) =>
                     c => c.IsCode(CrackleBlitzclique) ? 12 : NeedScore(c.ID, view, header),
                 DHint.ATOHAND => card => NeedScore(card.ID, view, header),
                 DHint.SPSUMMON when _pending == Pending.ExtraEffect && cards.Any(c => c.IsCode(Shatranga)) =>
@@ -142,6 +150,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 DHint.TOGRAVE when _pending == Pending.Popperup => card => PopperupSendValue(card, view, header),
                 DHint.TARGET or DHint.DESTROY => card => DestroyScore(IsMine(card) ? card : Mask(card), view, targeting: hint == DHint.TARGET),
                 DHint.RTOHAND => card => BounceValue(card, view, header),
+                DHint.TODECK when _pending == Pending.AlternatorSearch && IsOpponentTurn(header) =>
+                    c => EmergencySearch(view) && c.IsCode(Steppleader, Overvolt) ? 15 :
+                        c.IsCode(WhiskerBlitzclique) && !_blitzDestroyPicked &&
+                        (c.CurrentCoordinates.Location & (int)CardLocation.Hand) != 0 ? 10 : -KeepValue(c, view, header),
                 DHint.TODECK or DHint.DISCARD => card => -KeepValue(card, view, header),
                 DHint.TOGRAVE when _pending == Pending.FoolishBurial => card => card.IsCode(EmiBlitzclique) ? 10 : card.IsCode(WhiskerBlitzclique) ? 6 : IsThunder(card) ? 4 : 0,
                 DHint.TOGRAVE when _pending == Pending.OnFieldSearch || cards.All(card => (card.CurrentCoordinates.Location & (byte)CardLocation.Deck) != 0) => card => CrackleSendValue(card, view),
@@ -155,7 +167,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             if (score == null)
                 return null;
 
-            var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) }).OrderByDescending(x => x.Score).ToList();
+            var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) +
+                (IsMine(card) ? Planning.ChainResolution.CostRelief(_tracker.Activator, card, hint, minimum) : 0) }).OrderByDescending(x => x.Score).ToList();
 
             if (hint is DHint.DESTROY or DHint.TARGET && _pending == Pending.Overvolt)
                 _handOnly = true;
@@ -173,10 +186,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     return cards.Select((c, i) => (c.Attack, i)).OrderByDescending(x => x.Attack)
                         .Take(count).Select(x => (byte)x.i).ToArray();
                 }
-                // Whisker summons "up to 3": take the bodies that are worth more on the field than in hand.
-                int worth = ordered.Count(x => x.Score >= 5);
-                if (_summonPunished)
-                    worth = Math.Min(worth, 2);
+                int targets = view.OppField.Count(c => DestroyScore(c, view, false) >= 1);
+                bool attack = !IsOpponentTurn(header) && header.CurrentTurn > 1 &&
+                    (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStart or DuelPhase.BattleStep;
+                int worth = WhiskerCount(ordered.Select(x => x.Score).ToArray(), Math.Min(maximum, view.FreeMonsterZones),
+                    view.ThundersOnField, targets, attack, _summonPunished);
                 take = Math.Clamp(worth, need, Math.Max(need, maximum));
             }
             else if (hint == DHint.TOGRAVE && _pending == Pending.Popperup)
@@ -349,8 +363,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 _ => 2000
             } + (!ExtraBoss(cardId) && view.OnMyField(HideoutCoulomb) ? 500 : 0);
 
+            if (_pending == Pending.EmiTrigger && IsOpponentTurn(context.Header) &&
+                Planning.BattleWindow.Open((DuelPhase)context.Header.CurrentPhase) && positions.Contains((byte)CardPosition.FaceUpDefence))
+                return CardPosition.FaceUpDefence;
             int strongest = view.OppMonsters.Where(card => card.IsFaceup() && card.IsAttack()).Select(card => card.Attack).DefaultIfEmpty(0).Max();
             CardPosition wanted = baseAttack >= 2000 || baseAttack > strongest ? CardPosition.FaceUpAttack : CardPosition.FaceUpDefence;
+            if (cardId == Kamra && _ogrePayment && strongest > baseAttack &&
+                positions.Contains((byte)CardPosition.FaceUpDefence)) return CardPosition.FaceUpDefence;
             if (wanted == CardPosition.FaceUpAttack && positions.Contains((byte)CardPosition.FaceUpDefence) &&
                 Planning.DefensiveSimulator.PreferDefense(view.OppMonsters, view.MyMonsters, view.MyLp, baseAttack, view.Hand.Concat(view.MyGrave).FirstOrDefault(c => c.IsCode(cardId)).Defense))
                 return CardPosition.FaceUpDefence;

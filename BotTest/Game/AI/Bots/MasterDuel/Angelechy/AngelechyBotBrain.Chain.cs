@@ -34,6 +34,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             int choice = DecideChain(options, view, header);
             if (choice < 0 && context.StateData.Forced && cards.Length > 0)
                 choice = 0;
+            foreach (var skipped in options.Where(o => o.Index != choice))
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(skipped.Card, skipped.Description, skipped.Index, choice, FindActivator(view)));
             return choice;
         }
 
@@ -43,7 +45,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             EnsurePlayerIndex(header);
             var view = await BeginDecisionAsync(context, ct);
             var option = Classify(0, context.StateData.EffectCard, context.StateData.Description, view, header);
-            return DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            bool accepted = DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            if (!accepted)
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(option.Card, option.Description, 0, -1, FindActivator(view)));
+            return accepted;
         }
 
         private ChainOption Classify(int index, DynamicCard card, int description, View view, BotStateHeader header)
@@ -133,9 +138,25 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         {
             if (options.Count == 0)
                 return -1;
+            if (_tracker.Shifter.Reconcile(header.CurrentTurn, options.Select(o => o.Card)))
+                Log(header, "SHIFTER", "Legal graveyard cost supersedes inferred banishment.");
 
             bool opponentTurn = IsOpponentTurn(header);
-            bool opponentChained = OpponentChained(header);
+            bool opponentChained = OpponentChained(header) ||
+                options.Any(o => Planning.ChainResolution.Threatened(FindActivator(view), o.Card));
+            if (opponentTurn && Planning.BattleWindow.Open((DuelPhase)header.CurrentPhase))
+            {
+                var defense = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
+                var wipe = options.FirstOrDefault(o => o.Kind == OptionKind.Interruption && o.Card.IsCode(Verdict));
+                if (defense.Lethal && wipe != null && view.AngelechyMonsterCardsOnField >= 5 && !_used.Contains("VER1"))
+                {
+                    _respondingWith = Verdict;
+                    _used.Add("VER1");
+                    _responsesThisTurn++;
+                    Log(header, "DEFEND", $"Verdict: banish their board against {defense.Damage} incoming.");
+                    return wipe.Index;
+                }
+            }
             var phase = (DuelPhase)header.CurrentPhase;
 
             // 1. Answer the opponent's activation.
@@ -228,6 +249,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
 
             double threat = ActivationThreat(activator, view, header, out string why);
+            if (activator.ID == 0) threat = Math.Max(threat, _tracker.SummonThreat(interruptions.Select(o => o.Card), ref why));
+            if (IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStep)
+                threat = Math.Max(threat, Planning.DefensiveSimulator.TargetPressure(activator, view.OppMonsters, view.MyMonsters, view.MyLp, ref why));
             // An unseen / unknown activation that Ash can answer touches the Deck: engine access (shared rule).
             bool activatorKnown = activator.ID > 0 && OpponentKnowledge.TryGet(activator.Alias != 0 ? activator.Alias : activator.ID, out _);
             double floored = BotTest.Game.AI.Brains.ResponseRules.DeckAccessFloor(threat, activatorKnown, interruptions.Any(o => o.Card.IsCode(AshBlossom)));
@@ -243,12 +267,17 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                             mode: option.Card.IsCode(Verdict) && view.AngelechyMonsterCardsOnField < 5
                                 ? Planning.ChainResolution.Effect.Negate : null) })
                 .Where(x => x.Fit > 0 && x.Line.Useful)
-                .OrderBy(x => x.Option.Cost - x.Fit - x.Line.Adjustment)
+                .OrderBy(x => x.Option.Cost - x.Fit - Planning.ChainResolution.ResponsePriority(x.Line, activator, x.Option.Card))
                 .FirstOrDefault();
 
             if (best == null)
                 return -1;
 
+            if (best.Line.StopsEffect && threat > 0 && Planning.ChainResolution.Threatened(activator, best.Option.Card))
+            {
+                threshold = Math.Min(threshold, threat - best.Option.Cost);
+                thresholdWhy += ", targeted interruption";
+            }
             if (threat - best.Option.Cost >= threshold)
             {
                 _answeredActivations.Add(activationKey);
@@ -283,7 +312,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private double ActivationThreat(DynamicCard activator, View view, BotStateHeader header, out string why)
         {
             if (activator.IsCode(Planning.ChainResolution.TwinTwisters))
-                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, false, out why);
+                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, _tracker.Shifter.Active(header.CurrentTurn), out why);
             var reasons = new List<string>();
             double threat;
             ThreatRole role = ThreatRole.Minor;

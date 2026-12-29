@@ -23,6 +23,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
             if (card.IsCode(MechbeastToken))
             {
+                // Prefer clearing the gift when it opens a lethal attack or supplies Synchro material.
+                var without = view.OppMonsters.Where(c => !c.IsCode(MechbeastToken));
+                int danger = Planning.DefensiveSimulator.NextTurn(view.OppMonsters, view.MyMonsters);
+                if (view.MyLp > 0 && danger >= view.MyLp && danger > Planning.DefensiveSimulator.NextTurn(without, view.MyMonsters))
+                    return 10;
+                if (without.Any(c => c.IsFaceup() && c.HasType(CardType.Tuner)) ||
+                    _matchup == Matchup.Labrynth && OpponentHasASet(view)) return 7;
                 int power = view.MyMonsters.Where(c => c.IsFaceup() && c.IsAttack() && !c.Attacked).Sum(c => c.Attack);
                 if (view.MyLp <= Math.Max(2000, card.Attack) || view.OppMonsters.Count == 1 && power >= view.OppLp)
                     return 6;

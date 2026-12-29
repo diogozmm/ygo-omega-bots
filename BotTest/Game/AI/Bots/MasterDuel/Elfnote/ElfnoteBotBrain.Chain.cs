@@ -32,6 +32,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             int choice = DecideChain(options, view, header);
             if (choice < 0 && context.StateData.Forced && cards.Length > 0)
                 choice = 0;
+            foreach (var skipped in options.Where(o => o.Index != choice))
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(skipped.Card, skipped.Description, skipped.Index, choice, FindActivator(view)));
             return choice;
         }
 
@@ -41,7 +43,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             EnsurePlayerIndex(header);
             var view = await BeginDecisionAsync(context, ct);
             var option = Classify(0, context.StateData.EffectCard, context.StateData.Description, view, header);
-            return DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            bool accepted = DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            if (!accepted)
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(option.Card, option.Description, 0, -1, FindActivator(view)));
+            return accepted;
         }
 
         /// <summary>The trigger step a chain option is, from the card, its zone and its description.</summary>
@@ -109,8 +114,36 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
         {
             if (options.Count == 0)
                 return -1;
+            if (_tracker.Shifter.Reconcile(header.CurrentTurn, options.Select(o => o.Card)))
+                Log(header, "SHIFTER", "Legal graveyard cost supersedes inferred banishment.");
             bool opponentTurn = IsOpponentTurn(header);
-            bool opponentChained = OpponentChained(header);
+            bool opponentChained = OpponentChained(header) ||
+                options.Any(o => Planning.ChainResolution.Threatened(FindActivator(view), o.Card));
+            if (opponentTurn && Planning.BattleWindow.Open((DuelPhase)header.CurrentPhase))
+            {
+                var defense = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
+                if (defense.Lethal)
+                {
+                    var wipe = options.FirstOrDefault(o => o.Kind == OptionKind.Sweep && o.Card.IsCode(Mediclius));
+                    if (wipe != null && defense.Attackers.Length > 1)
+                    {
+                        Log(header, "DEFEND", $"Mediclius: clear attackers against {defense.Damage} incoming.");
+                        return wipe.Index;
+                    }
+                    foreach (var response in options.Where(o => o.Kind == OptionKind.Interruption && (OwnId(o.Card) == ArsFinite || OwnId(o.Card) == Lucina && view.Center.ID > 0)))
+                    {
+                        bool hasSet = Opponent.OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells);
+                        var victim = defense.BestRemoval(c => (!response.Card.IsCode(Lucina) || c.Level is > 0 and <= 6) && !Opponent.OpponentKnowledge.Untargetable(c.ID, hasSet));
+                        if (victim.ID <= 0) continue;
+                        _respondingWith = OwnId(response.Card);
+                        _intent = new Intent { Label = response.Label };
+                        _tracker.Aim(_respondingWith, victim);
+                        _responsesThisTurn++;
+                        Log(header, "DEFEND", $"{response.Label}: {defense.Damage} -> {defense.After(victim)} incoming after removing {victim.ID}.");
+                        return response.Index;
+                    }
+                }
+            }
             Log(header, "CHAIN", $"offered: {string.Join(", ", options.Select(o => $"{o.Label} [{o.Description}] ({o.Kind})"))}{(opponentChained ? " | opponent chain open" : "")}");
 
             // Hand traps Omega offers outside a chain: Droll after their search, Fuwalos while we control no cards, Nibiru after 5 summons.
@@ -148,6 +181,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                     view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
+                if (activator.ID == 0) threat = Math.Max(threat, _tracker.SummonThreat(options.Select(o => o.Card), ref why));
+                if (IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStep)
+                    threat = Math.Max(threat, Planning.DefensiveSimulator.TargetPressure(activator, view.OppMonsters, view.MyMonsters, view.MyLp, ref why));
                 // An unseen / unknown activation that Ash can answer touches the Deck: engine access (shared rule).
                 bool activatorKnown = activator.ID > 0 && OpponentKnowledge.TryGet(activator.Alias != 0 ? activator.Alias : activator.ID, out _);
                 double floored = BotTest.Game.AI.Brains.ResponseRules.DeckAccessFloor(threat, activatorKnown, interruptions.Any(o => o.Card.IsCode(AshBlossom)));
@@ -167,9 +203,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                         .Select(o => new { Option = o, Fit = InterruptionFit(o, activator, view, header),
                         Line = Planning.ChainResolution.Evaluate(activator, o.Card, view.OppMonsters, view.OppGrave.Count) })
                         .Where(x => x.Fit > 0 && x.Line.Useful)
-                        .OrderByDescending(x => x.Fit + x.Line.Adjustment)
+                        .OrderByDescending(x => x.Fit + Planning.ChainResolution.ResponsePriority(x.Line, activator, x.Option.Card))
                         .ThenBy(x => x.Option.Cost)
                         .FirstOrDefault();
+                    if (best != null && best.Line.StopsEffect && threat > 0 && Planning.ChainResolution.Threatened(activator, best.Option.Card))
+                    {
+                        threshold = Math.Min(threshold, threat - best.Option.Cost);
+                        thresholdWhy += ", targeted interruption";
+                    }
                     if (best != null && threat - best.Option.Cost >= threshold)
                     {
                         _answeredActivations.Add(activationKey);
@@ -272,7 +313,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
         private double ActivationThreat(DynamicCard activator, View view, BotStateHeader header, out string why)
         {
             if (activator.IsCode(Planning.ChainResolution.TwinTwisters))
-                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, false, out why);
+                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, _tracker.Shifter.Active(header.CurrentTurn), out why);
             var reasons = new List<string>();
             double threat;
             ThreatRole role = ThreatRole.Minor;

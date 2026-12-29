@@ -599,6 +599,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         {
             if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
                 return move;
+            if (_idleActions <= MaxIdleActionsPerTurn && !view.MyMonsters.Any() && view.FreeMonsterZones > 0)
+            {
+                var fallback = Planning.DefensiveSimulator.EmptyField(state, view.OppMonsters, view.MyLp, view.OppLp,
+                    header.CurrentTurn > 1 && state.CanBattlePhase && (DuelPhase)header.CurrentPhase == DuelPhase.Main1, out var reason);
+                Log(header, "EMPTY", reason);
+                if (fallback is { } rescue) return rescue;
+            }
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1)
             {
                 bool anyAttack = view.MyMonsters.Any(card => card.IsFaceup() && card.IsAttack() && card.Attack > 0);

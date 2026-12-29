@@ -13,6 +13,7 @@ internal sealed class ChainEvidence
     // A new body is only a hypothesis. It must never drive a targeted response.
     internal DynamicCard PossibleMonster { get; private set; }
     internal int Window { get; private set; }
+    private DynamicCard pendingSummon;
     private bool open;
     private readonly List<(int, int, int)> links = new();
     internal bool Fresh { get; private set; }
@@ -26,7 +27,7 @@ internal sealed class ChainEvidence
     }
     private HashSet<int> setZones = new();
     internal void Clear() { setZones.Clear(); ClearEvidence(); }
-    private void ClearEvidence() { previous.Clear(); links.Clear(); Detached.Clear(); Source = PossibleMonster = default; Fresh = open = false; Window = 0; }
+    private void ClearEvidence() { previous.Clear(); links.Clear(); Detached.Clear(); pendingSummon = Source = PossibleMonster = default; Fresh = open = false; Window = 0; }
 
     private static IEnumerable<CardCoordinate> OwnTargets(DynamicCard c) =>
         c.ChainOnlyOwnTargets ?? Array.Empty<CardCoordinate>();
@@ -39,6 +40,8 @@ internal sealed class ChainEvidence
         // Only remember the occupied zones, never the identity of a set card.
         var wasSet = setZones;
         setZones = obs.OppSpells.Where(c => c.IsFacedown()).Select(c => (int)c.CurrentCoordinates.Sequence).ToHashSet();
+        // Preserve public occupancy across the turn boundary, without carrying over a chain.
+        var priorSlots = previous.Keys.ToHashSet();
         if (obs.NewTurn) ClearEvidence();
         var field = obs.OppMonsters.Concat(obs.OppSpells).Where(c => c.ID > 0 && c.IsFaceup()).ToList();
         var cards = field.Concat(obs.OppGrave).Concat(obs.OppBanished.Where(c => c.IsFaceup())).Where(c => c.ID > 0).ToList();
@@ -74,7 +77,10 @@ internal sealed class ChainEvidence
             !previous.ContainsKey(Slot(c)) && !Detached.ContainsKey(c.ID) &&
             !previous.Values.Any(old => old.ID == c.ID)).ToList();
         // A newly summoned body is not proof of activation. A flipped spell/trap is stronger evidence.
-        var flipped = revealed.Where(c => (c.CurrentCoordinates.Location & (int)CardLocation.SpellZone) != 0).ToList();
+        var flipped = revealed.Where(c => (c.CurrentCoordinates.Location & (int)CardLocation.SpellZone) != 0 &&
+            !priorSlots.Contains(Slot(c)) && (wasSet.Contains(c.CurrentCoordinates.Sequence) ||
+            c.HasStatus(Status.ActFromHand | Status.Chaining) || !Planning.ChainResolution.Persistent(c) ||
+            !obs.NewTurn && priorSlots.Count > 0)).ToList();
         var turnedUp = flipped.Where(c => wasSet.Contains(c.CurrentCoordinates.Sequence)).ToArray();
         bool uniqueFlip = turnedUp.Length == 1 && !obs.AtIdle && added.Count == 0 && paid.Count == 0 &&
             (obs.OpponentChained || turnedUp[0].HasStatus(Status.ActFromHand | Status.Chaining) ||
@@ -102,13 +108,20 @@ internal sealed class ChainEvidence
                     (c.CurrentCoordinates.Location & (int)CardLocation.SpellZone) != 0 && !Planning.ChainResolution.Persistent(c)))
                 : default;
         if (obs.AtIdle) { Source = default; Fresh = false; }
-        PossibleMonster = default;
-        if (Source.ID == 0 && !obs.NewTurn && !obs.AtIdle && obs.OpponentChained &&
-            marked.Count == 0 && paid.Count == 0 && outgoing.Count == 0 && targets.Count == 0 &&
-            graveLinks.Count == 0 && revealed.Count == 1 && revealed[0].HasType(CardType.Monster) &&
-            revealed[0].HasType(CardType.Effect) && !revealed[0].IsDisabled() &&
-            previous.Values.Any(c => c.HasType(CardType.Monster)))
+        // A summon and its optional trigger can reach us in adjacent prompts.
+        // Carry one candidate for just one unchanged prompt, never as a confirmed source.
+        var recent = pendingSummon;
+        pendingSummon = PossibleMonster = default;
+        bool clean = Source.ID == 0 && !obs.AtIdle && !obs.NewTurn && marked.Count == 0 &&
+            paid.Count == 0 && targets.Count == 0 && graveLinks.Count == 0;
+        if (clean && revealed.Count == 1 && revealed[0].HasType(CardType.Monster) &&
+            revealed[0].HasType(CardType.Effect) && !revealed[0].IsDisabled())
+        {
+            if (!obs.OpponentChained) pendingSummon = revealed[0];
             PossibleMonster = revealed[0];
+        }
+        else if (clean && obs.OpponentChained && revealed.Count == 0 && recent.ID > 0)
+            PossibleMonster = field.FirstOrDefault(c => Slot(c) == Slot(recent) && !c.IsDisabled());
         if (Source.ID > 0 && marked.Any(c => Slot(c) == Slot(Source)))
         {
             links.Remove(Slot(Source));

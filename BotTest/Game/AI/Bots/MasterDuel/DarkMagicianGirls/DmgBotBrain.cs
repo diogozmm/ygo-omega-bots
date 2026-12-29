@@ -57,26 +57,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
         private string? _lastStepLabel;
         private readonly HashSet<int> _setThisTurn = new();
         private int _karmaelUsedTurn = -1;
-        private readonly ShifterWindow _shifter = new();
-
-        internal sealed class ShifterWindow
-        {
-            private int _lastActivation = -10, _inGrave, _onField;
-            public bool Active(int turn) => turn >= _lastActivation && turn <= _lastActivation + 1;
-
-            public void Observe(int turn, int grave, int field, bool handActivation)
-            {
-                // A copy staying in the GY does not renew its effect. Exclude copies
-                // moving there from the field (e.g. summoned by our Curtain).
-                int fromField = Math.Max(0, _onField - field);
-                if (handActivation || grave > _inGrave + fromField && _inGrave == 0)
-                    _lastActivation = turn;
-                _inGrave = grave;
-                _onField = field;
-            }
-
-            public void Reset() { _lastActivation = -10; _inGrave = _onField = 0; }
-        }
+        private Brains.ShifterWindow _shifter => _tracker.Shifter;
 
         /// <summary>The step being executed: its prompts are answered from it.</summary>
         private PlanStep? _intent;
@@ -263,7 +244,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             _opponentModel.Reset();
             _turn = -1;
             _karmaelUsedTurn = -1;
-            _shifter.Reset();
             _log.StartDuel($"{reason}; list {_variant.Name}, {_variant.Format}, {_variant.TotalPoints}/{_variant.GenesysCap} points");
         }
 
@@ -319,10 +299,6 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             foreach (int id in _tracker.TakeGrantedSummons())
                 Log(header, "OPP-SUMMON", $"They Special Summoned {OpponentKnowledge.NameOf(id)} through our Dark Magical Curtain: their pick, not an interruption" +
                     (id == OppDimensionShifter ? " (summoned, its hand effect is not active: GY plans stay on)." : "."));
-            _shifter.Observe(header.CurrentTurn, view.OppGrave.Count(c => c.IsCode(OppDimensionShifter)),
-                view.OppMonsters.Count(c => c.IsFaceup() && c.IsCode(OppDimensionShifter)),
-                events.Any(e => e.CardId == OppDimensionShifter && e.Source == InterruptionSource.Hand));
-
             // Dimension Shifter needs THEIR GY empty: once it holds a card, no copy left in their hand can be used.
             int oppGraveCount = view.OppGrave.Count;
             _opponentModel.Unusable = id => id == OppDimensionShifter && oppGraveCount > 0;

@@ -848,7 +848,13 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     var replay = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000,
         Hand = { Card(kamra), Card(BC.Steppleader), Card(BC.Breakaway), tuner, Card(BC.HideoutCoulomb) },
         Extra = new[] { BC.CoralDragon, BC.Brionac }, OppGrave = { Card(91800273, CardLocation.Grave, 1) } };
-    brain.ObserveShifter(replay, 1, true);
+    var trackedShifter = new ShifterWindow();
+    void ObserveReplay(int turn)
+    {
+        trackedShifter.Observe(turn, replay.OppGrave, replay.OppMonsters);
+        replay.BanishInstead = trackedShifter.Active(turn);
+    }
+    ObserveReplay(1);
     var offered = new[] { BC.EmiBlitzclique, BC.CrackleBlitzclique };
     var search = brain.SearchRoute(replay, offered, true);
     Check(replay.BanishInstead && search.Id == BC.CrackleBlitzclique && search.Line.Contains("Coral"), "14:33 plan Crackle + Ogre into Coral under Shifter");
@@ -911,9 +917,9 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     Check(First(new IdleCmdData { SpecialSummonableCards = replay.Extra.Select(i => Card(i, CardLocation.Extra)).ToArray() }, replay)
         .Contains("Coral"), "under Shifter prefer Coral to Brionac requiring a discard to grave");
     replay.MyMonsters.Clear();
-    brain.ObserveShifter(replay, 2, false);
+    ObserveReplay(2);
     Check(replay.BanishInstead, "Shifter persists on following turn");
-    brain.ObserveShifter(replay, 3, false);
+    ObserveReplay(3);
     Check(!replay.BanishInstead, "Shifter in grave does not renew itself");
     var gibrine = Card(5530780, CardLocation.MonsterZone, 1);
     gibrine.Attack = 2100; targetMag.Attack = 2800;
@@ -955,6 +961,184 @@ Console.WriteLine("\n6. Lunalight Meta (Advanced, backup of 2026-11-26)");
     tracking28.Observe(new InterruptionObservation { OpponentChained = true, OppSpells = new[] { twin28 },
         OppMonsters = new[] { martha28, stella28 }, OurField = defenses28 });
     Check(tracking28.Source.ID == twin28.ID && tracking28.PossibleMonster.ID == 0, "unique reverse edge displaces unconfirmed Stella");
+    var pilot = new BlitzcliqueBotBrain(new BotTest.Game.AI.Heuristics.WindBotInspiredCardEvaluator(),
+        new OmegaBotWrapper.Heuristics.DefaultBoardEvaluator(), variant: BlitzcliqueVariant.Genesys);
+    var leader29 = Card(BC.Steppleader, CardLocation.SpellZone);
+    leader29.Type = (int)(CardType.Spell | CardType.Continuous);
+    var board29 = new BlitzcliqueBotBrain.View { MyLp = 5500, OppLp = 8000, MySpells = { leader29 }, Hand = { Card(BC.Kamra) } };
+    Check(pilot.KamraCost(leader29, board29) == 3, "13:22 Steppleader without a Thunder can pay for Kamra");
+    board29.MyMonsters.AddRange(new[] { Monster(BC.GrainBlitzclique), Monster(BC.EmiBlitzclique) });
+    Check(pilot.KamraCost(leader29, board29) == 13, "13:22 both live searches raise the value of destroying Steppleader");
+    board29.Hand.Add(Card(BC.ThunderKing));
+    Check(pilot.KamraCost(leader29, board29) < 0, "keep a live Steppleader for Thunder King");
+    var sim29 = new BlitzcliqueComboPlanner { FutureRoutes = true, BanishInstead = true, Leader = true,
+        Field = { BC.EmiBlitzclique, BC.GrainBlitzclique }, Hand = { BC.Kamra },
+        Targets = { new(false, true, 5, BC.Steppleader) }, Deck = { [BC.Alternator] = 1, [BC.Breakaway] = 1 } };
+    Check(sim29.Play("Kamra (hand)", BC.Kamra) && !sim29.Leader && sim29.Grave.Count == 0 &&
+        sim29.Hand.Contains(BC.Alternator) && sim29.Hand.Contains(BC.Breakaway), "Kamra triggers Emi and Grain even under banishment");
+    var mik29 = Card(42741437, CardLocation.MonsterZone, 1);
+    mik29.Attack = 2500; mik29.Type = stella28.Type;
+    tuner.ActionIndex = new[] { 0, -1, -1, 0 };
+    var rebuild29 = new BlitzcliqueBotBrain.View { MyLp = 5500, OppLp = 8000,
+        OppMonsters = { mik29 }, Hand = { tuner, Card(BC.Kamra), Card(BC.ThunderKing) } };
+    var (choices29, _, ranks29) = pilot.RankActions(new IdleCmdData { SummonableCards = new[] { tuner } }, rebuild29, header);
+    var route29 = ranks29.Count > 0 && ranks29[0].Adjusted > 0 ? choices29[ranks29[0].Index] : null;
+    Check(pilot.OgreRecovery(rebuild29) && route29?.Reason.StartsWith("prepare Kamra") == true, "13:22 T4 prepare Ogre against Mikailis");
+    route29?.Execute();
+    rebuild29.Hand.Remove(tuner); rebuild29.MyMonsters.Add(Monster(BC.GhostOgre));
+    Check(pilot.RankActions(new IdleCmdData { ActivableCards = new[] { rebuild29.Hand[0] } }, rebuild29, header)
+        .Ranking.FirstOrDefault()?.Option.Label == "Kamra (hand)", "13:22 T4 actually follow through with Kamra");
+    var chalice29 = Card(BC.ForbiddenChalice, CardLocation.SpellZone);
+    chalice29.CurrentCoordinates.Sequence = 3; chalice29.Position = (byte)CardPosition.FaceDownDefence;
+    mik29.ChainOnlyOwnTargets = new[] { chalice29.CurrentCoordinates };
+    Check(ChainResolution.Threatened(mik29, chalice29) && !ChainResolution.Threatened(mik29, alt28), "only the targeted Chalice gets priority");
+    var ogre29 = ChainResolution.Evaluate(mik29, tuner, new[] { mik29 }, 0);
+    Check(ogre29.RemovesBody && !ogre29.StopsEffect && ChainResolution.Evaluate(mik29, chalice29, new[] { mik29 }, 0).StopsEffect,
+        "Ogre removes Mikailis but only Chalice stops the effect");
+    var negate29 = ChainResolution.Evaluate(mik29, chalice29, new[] { mik29 }, 0);
+    Check(ChainResolution.ResponsePriority(negate29, mik29, chalice29) > ChainResolution.ResponsePriority(negate29, mik29, alt28),
+        "use threatened negate before an equivalent safe one");
+    var evidence29 = new ChainEvidence();
+    var persistent29 = leader29; persistent29.CurrentCoordinates.Controller = 1;
+    evidence29.Observe(new InterruptionObservation { AtIdle = true, OppSpells = new[] { persistent29 } });
+    evidence29.Observe(new InterruptionObservation { NewTurn = true, OpponentChained = true, OppSpells = new[] { persistent29 }, OppMonsters = new[] { martha28, stella28 } });
+    Check(evidence29.Source.ID == 0 && ChainResolution.Identify(persistent29, new[] { tuner }, new[] { martha28, stella28 }, new[] { persistent29 }).ID == 0,
+        "13:22 T5 old continuous spell cannot identify an ambiguous Ogre prompt");
+    var marked29 = martha28; marked29.Status = (int)Status.Chaining;
+    Check(ChainResolution.Identify(persistent29, new[] { tuner }, new[] { marked29, stella28 }, new[] { persistent29 }).ID == marked29.ID,
+        "fresh chain marker beats stale continuous spell");
+    var set29 = new IdleCmdData { MonsterSetableCards = new[] { tuner } };
+    Check(DefensiveSimulator.EmptyField(set29, new[] { mik29 }, 5500, 8000, false, out _) == null &&
+        DefensiveSimulator.EmptyField(set29, new[] { mik29 }, 2000, 8000, false, out _) != null, "hold Ogre unless blocking prevents visible lethal");
+    var late30 = new ShifterWindow();
+    late30.Observe(2, 1, 0, false);
+    Check(late30.Active(2) && !late30.Active(3), "13:46 T2 first sample after an unseen opening does not extend Shifter");
+    Check(late30.Reconcile(2, new[] { tuner }) && !late30.Active(2), "a legal Ogre cost supersedes an inferred lock");
+    late30.Reset();
+    late30.Observe(2, 0, 0, false);
+    late30.Observe(2, 1, 0, true);
+    Check(!late30.Reconcile(2, new[] { tuner }) && late30.Active(3), "a response before resolution cannot clear a fresh Shifter");
+    late30.Observe(2, 1, 0, false, negated: true);
+    Check(!late30.Active(3), "negated Shifter does not linger");
+    var mag30 = Card(59242457, CardLocation.MonsterZone, 1);
+    mag30.Attack = 2800; mag30.Overlays = new[] { 42741437 };
+    Check(DefensiveSimulator.EmptyField(set29, new[] { mag30 }, 4400, 5200, false, out var block30) != null &&
+        block30.Contains("without removal=2800"), "13:51 force Magnifica to remove the blocker rather than concede two attacks");
+    var body30 = finishWhisker; body30.CurrentCoordinates.Location = (byte)CardLocation.MonsterZone;
+    body30.CurrentCoordinates.Sequence = 2;
+    var attacker30 = Card(85115736, CardLocation.MonsterZone, 1);
+    attacker30.Type = (int)(CardType.Monster | CardType.Effect); attacker30.Attack = 1500;
+    var hostile30 = Card(98338152, CardLocation.SpellZone, 1);
+    hostile30.Type = (int)(CardType.Spell | CardType.QuickPlay);
+    hostile30.ChainOnlyOwnTargets = new[] { body30.CurrentCoordinates };
+    var rescue30 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000, MyMonsters = { body30 },
+        OppMonsters = { attacker30 }, OppSpells = { hostile30 } };
+    Check(ChainResolution.CostRelief(hostile30, body30, DHint.RTOHAND, 1) > 0 &&
+        ChainResolution.CostRelief(hostile30, body30, DHint.RTOHAND, 0) == 0 &&
+        ChainResolution.CostRelief(hostile30, body30, DHint.DESTROY, 1) == 0,
+        "targeted body is a preferred mandatory payment, never an automatic sacrifice");
+    var risk30 = DefensiveSimulator.TargetLoss(rescue30.OppMonsters, rescue30.MyMonsters, body30, attacker30);
+    Check(risk30.Taken == 4500 && risk30.Lost == 1500 && risk30.Saved == 0,
+        "17:45 compare control change, loss of defender and removal after paying cost");
+    foreach (var list30 in new[] { BlitzcliqueVariant.Advanced, BlitzcliqueVariant.Genesys })
+    {
+        var bot30 = new BlitzcliqueBotBrain(new BotTest.Game.AI.Heuristics.WindBotInspiredCardEvaluator(),
+            new OmegaBotWrapper.Heuristics.DefaultBoardEvaluator(), variant: list30);
+        var evade30 = bot30.BreakawayEscape(rescue30, hostile30);
+        Check(evade30.Cost.ID == BC.WhiskerBlitzclique && evade30.Destroy.ID == attacker30.ID && evade30.Value >= 4,
+            list30.Name + " protect targeted Whisker and remove the other attacker");
+        var unknown30 = hostile30; unknown30.ChainOnlyOwnTargets = null!;
+        Check(bot30.BreakawayEscape(rescue30, unknown30).Cost.ID == 0, list30.Name + " no dodge without a target");
+        var opening30 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 7200,
+            MyMonsters = { eight }, Hand = { finishWhisker, tuner } };
+        Check(bot30.RankActions(finishCmd, opening30, header).Actions.Any(a => a.Label == "Whisker (hand)"),
+            list30.Name + " use Whisker for damage without destruction targets");
+        Check(bot30.PrepareAlternator(opening30, false), list30.Name + " convert stranded Whisker to Crackle with a blocker");
+        opening30.Hand.Add(finishCrackle);
+        Check(!bot30.PrepareAlternator(opening30, true), list30.Name + " do not fetch a redundant Crackle");
+    }
+    Check(BlitzcliqueBotBrain.WhiskerCount(new double[] {100, 2, 1}, 3, 1, 1, false, false) == 1 &&
+        BlitzcliqueBotBrain.WhiskerCount(new double[] {100, 2, 1}, 3, 0, 1, false, false) == 2 &&
+        BlitzcliqueBotBrain.WhiskerCount(new double[] {100, 7, 6}, 3, 0, 3, true, false) == 3,
+        "compare one, two and three Whisker bodies with a live negate or additional destruction");
+    var group30 = new BlitzcliqueComboPlanner { Hand = { BC.WhiskerBlitzclique, BC.SurgeBlitzclique, BC.EmiBlitzclique },
+        Field = { BC.GrainBlitzclique }, Free = 2, Targets = { new(true, true, 4) } };
+    Check(group30.Play("Whisker (hand)", BC.WhiskerBlitzclique) && group30.Free == 0 &&
+        group30.Hand.SequenceEqual(new[] { BC.SurgeBlitzclique }), "forecast Whisker keeps live Surge over spent Emi within two zones");
+    DynamicCard Enemy31(int id, int atk, byte zone)
+    {
+        var c = Card(id, CardLocation.MonsterZone, 1);
+        c.Attack = atk; c.CurrentCoordinates.Sequence = zone;
+        c.Type = (int)(CardType.Monster | CardType.Effect);
+        return c;
+    }
+    var emi31 = Monster(BC.EmiBlitzclique);
+    emi31.Race = (int)CardRace.Thunder; emi31.Attack = 900; emi31.Defense = 300;
+    var ari31 = Enemy31(1225009, 1600, 1);
+    var lovely31 = Enemy31(2347656, 2900, 2);
+    var yoa31 = Enemy31(1710647, 2400, 3);
+    var defense31 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppLp = 8000,
+        MyMonsters = { emi31 }, OppMonsters = { ari31, lovely31, yoa31 } };
+    var action31 = pilot.BattleBreakaway(defense31);
+    Check(action31.Before == 6000 && action31.Cost.ID == BC.EmiBlitzclique &&
+        action31.First.ID == lovely31.ID && action31.Follow.ID == yoa31.ID && action31.After == 0 &&
+        action31.AfterCost == 4000, "18:03 protect Emi, remove Lovely, then Yoa and rebuild in defense");
+    var altered31 = new BlitzcliqueBotBrain.View { MyLp = 8000, OppMonsters = { ari31 } };
+    Check(BlitzcliqueBotBrain.FollowUpTarget(altered31).ID == ari31.ID,
+        "reselect remaining attacker after the predicted second target leaves");
+    altered31.OppMonsters.Clear();
+    Check(BlitzcliqueBotBrain.FollowUpTarget(altered31).ID == 0, "never pin a vanished attacker");
+    var protected31 = new BlitzcliqueBotBrain.View { MyLp = 8000, MyMonsters = { emi31 },
+        OppMonsters = { ari31, Enemy31(24550676, 3500, 2) } };
+    var cautious31 = pilot.BattleBreakaway(protected31);
+    Check(cautious31.Follow.ID == 0 && cautious31.After == cautious31.AfterCost &&
+        cautious31.First.ID != 24550676, "do not count an immune target as a second destruction or a revived blocker");
+    var token31 = Enemy31(BC.MechbeastToken, 1700, 1);
+    var enemy31 = Enemy31(73602965, 1200, 4);
+    var ogre31 = Monster(BC.GhostOgre); ogre31.Defense = 1800;
+    ogre31.Position = (byte)CardPosition.FaceDownDefence; ogre31.CurrentCoordinates.Sequence = 3;
+    emi31.Position = (byte)CardPosition.FaceUpDefence; emi31.Defense = 800;
+    ari31.CurrentCoordinates.Sequence = 2; ari31.Attack = 1300; yoa31.Attack = 2100;
+    var last31 = new BlitzcliqueBotBrain.View { MyLp = 2000, OppLp = 8000, MyMonsters = { emi31, ogre31 },
+        MySpells = { leader29, Card(BC.Alternator, CardLocation.SpellZone) },
+        OppMonsters = { token31, ari31, yoa31, enemy31 } };
+    Check(pilot.PrepareAlternator(last31, false), "18:09 ready Crackle using Steppleader despite two defenders");
+    var line31 = pilot.BattleBreakaway(last31);
+    Check(line31.Before >= 2000 && line31.After < 2000 && line31.Follow.ID != line31.First.ID,
+        "18:10 two different removals produce a survival line before the first attack");
+    yoa31.Attacked = true; last31.OppMonsters[2] = yoa31;
+    last31.MyMonsters.Remove(ogre31); last31.Attacker = token31; last31.Defender = emi31;
+    var delayed31 = pilot.BattleBreakaway(last31);
+    Check(delayed31.Before == 3000 && delayed31.After < 2000 && delayed31.First.ID != yoa31.ID &&
+        delayed31.Follow.ID != yoa31.ID, "18:10 recalculate after Ogre falls, ignore spent Yoa");
+    token31.Attacked = true;
+    var active31 = new BattleWindow(new[] { token31, yoa31 }, Array.Empty<DynamicCard>(), 1400, token31);
+    Check(active31.Damage == 1700 && active31.After(token31) == 0 && active31.After(blockers: 1) == 0,
+        "declared attack still counts once when engine already marks attacker spent");
+    var lastThunder31 = new BlitzcliqueBotBrain.View { MyLp = 8000, MyMonsters = { emi31 },
+        OppMonsters = { ari31 }, Attacker = ari31, Defender = emi31 };
+    Check(pilot.BattleBreakaway(lastThunder31).Cost.ID == BC.EmiBlitzclique,
+        "save the final Thunder from the declared attack even when LP are safe");
+    last31.MyMonsters.Clear();
+    Check(pilot.BattleBreakaway(last31).First.ID == 0, "no destruction mode without a Thunder payment");
+    var tokenRisk31 = new BlitzcliqueBotBrain.View { MyLp = 3000, OppMonsters = { ari31 } };
+    var tokenImpact31 = BlitzcliqueBotBrain.TokenRisk(tokenRisk31, true);
+    Check(tokenImpact31.Lethal && tokenImpact31.Material && tokenImpact31.Added == 2000,
+        "token creates lethal above 2000 LP and can supply Synchro material");
+    foreach (int id31 in new[] { 1225009, 38114652, 1710647 })
+    {
+        var track31 = new InterruptionTracker(OpponentKnowledge.NameOf);
+        var field31 = new[] { lovely31, Enemy31(id31, 1800, 3) };
+        track31.Observe(new InterruptionObservation { Turn = 2, NewTurn = true, OppMonsters = new[] { lovely31 } });
+        track31.Observe(new InterruptionObservation { Turn = 2, OppMonsters = field31 });
+        track31.Observe(new InterruptionObservation { Turn = 2, OppMonsters = field31, OpponentChained = true });
+        string why31 = "";
+        Check(track31.Activator.ID == 0 && track31.PossibleMonster.ID == id31 &&
+            track31.SummonThreat(new[] { tuner }, ref why31) > 0 &&
+            track31.SummonThreat(new[] { chalice29 }, ref why31) == 0, $"infer summon trigger {id31} without guessing targeted removal");
+        track31.Observe(new InterruptionObservation { Turn = 2, OppMonsters = field31, OpponentChained = true });
+        Check(track31.PossibleMonster.ID == 0, "expire unconfirmed summon evidence");
+    }
     var spentBoss = boss; spentBoss.Overlays = Array.Empty<int>();
     Check(!BlitzcliqueBotBrain.LiveKarmael(new[] { spentBoss }, 2, false), "re-evaluate Karmael after last detach");
     rank8.OppMonsters.Clear(); rank8.Hand = new() { whisker, Card(BC.Steppleader) };

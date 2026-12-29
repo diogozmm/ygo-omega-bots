@@ -44,7 +44,33 @@ internal static class ChainResolution
     internal enum Effect { Resolve, Negate, Remove, Replace, Swap, Support }
     internal readonly record struct Link(Effect Effect, int Target = -1, bool NeedsField = false);
     internal readonly record struct Result(bool Stopped, bool Removed, bool Replaced, bool Escaped);
-    internal readonly record struct Forecast(bool Useful, double Adjustment, string Reason);
+    internal readonly record struct Forecast(bool Useful, double Adjustment, string Reason, bool StopsEffect = false, bool RemovesBody = false);
+
+    internal static bool Threatened(DynamicCard source, DynamicCard answer)
+    {
+        var slot = answer.CurrentCoordinates;
+        if (source.ID <= 0 || source.Negator.Location != 0 || answer.ID <= 0 || source.CurrentCoordinates.Controller == slot.Controller ||
+            (slot.Location & (int)(CardLocation.MonsterZone | CardLocation.SpellZone)) == 0 ||
+            answer.HasStatus(Status.Chaining | Status.LeaveConfirmed | Status.DestroyConfirmed) || answer.IsDisabled())
+            return false;
+        if (source.ChainOnlyOwnTargets is { Length: > 0 } targets) return targets.Contains(slot);
+        return source.CurrentChainTargets?.Contains(slot) == true ||
+            answer.CurrentChainTargets?.Contains(source.CurrentCoordinates) == true;
+    }
+
+    // Only adjust a required payment, never turn an optional sacrifice into a mandatory one.
+    internal static double CostRelief(DynamicCard source, DynamicCard card, DHint hint, int minimum)
+    {
+        if (minimum <= 0 || hint is not (DHint.RTOHAND or DHint.RELEASE or DHint.TRIBUTE or DHint.TODECK or DHint.TOGRAVE)
+            || !Threatened(source, card)) return 0;
+        return hint == DHint.RTOHAND ? 8 : 4;
+    }
+
+    internal static double ResponsePriority(Forecast line, DynamicCard source, DynamicCard answer) =>
+        line.Adjustment + (line.Useful && Threatened(source, answer) ? 2 : 0);
+
+    internal static string Declined(DynamicCard card, int description, int index, int chosen, DynamicCard source) =>
+        $"option={index} card={card.ID} location={card.CurrentCoordinates.Location} zone={card.CurrentCoordinates.Sequence} desc={description} chosen={chosen} source={source.ID}";
 
     internal static Result Resolve(params Link[] chain)
     {
@@ -85,7 +111,7 @@ internal static class ChainResolution
         if (!crackle && !ogre) return source;
         var candidates = monsters.Concat(spells.Where(c => !crackle && Persistent(c)))
             .Where(c => c.ID > 0 && c.IsFaceup()).ToList();
-        if (candidates.Any(c => c.ID == source.ID && c.CurrentCoordinates.Equals(source.CurrentCoordinates))) return source;
+        bool matches = candidates.Any(c => c.ID == source.ID && c.CurrentCoordinates.Equals(source.CurrentCoordinates));
         if (candidates.Count == 1) return candidates[0];
         // A face-up, disabled monster can still activate and pay costs. Prefer explicit
         // flags or outgoing targets; exclude cards already confirmed to leave only as a last resort.
@@ -93,6 +119,8 @@ internal static class ChainResolution
         // invent an activator when several public cards can explain the prompt.
         var marked = candidates.Where(c => c.HasStatus(Status.Chaining)).ToList();
         if (marked.Count == 1) return marked[0];
+        if (matches && (marked.Count > 0 || !Persistent(source) || source.ChainOnlyOwnTargets?.Length > 0 ||
+            source.CurrentChainTargets?.Length > 0 || !ogre)) return source;
         var targeting = candidates.Where(c => c.ChainOnlyOwnTargets?.Length > 0).ToList();
         if (marked.Count > 0) return default;
         if (targeting.Count == 1) return targeting[0];
@@ -132,12 +160,13 @@ internal static class ChainResolution
             (source.CurrentCoordinates.Location & (int)CardLocation.MonsterZone) == 0 &&
             id is 64049762 or 5318639 or 14883228)
             return new(false, -8, "source is no longer on the field");
-        if (baseline.Stopped) return new(true, 1, "stops the current effect");
+        if (baseline.Stopped) return new(true, 1, baseline.Removed ?
+            "removes persistent source, stops the current effect" : "negates the current effect", true, baseline.Removed);
         if (baseline.Removed && spell && (source.HasType(CardType.Spell | CardType.Trap) || source.IsCode(77913594, 77891946)))
             return new(false, -8, "one-shot effect resolves after removal");
         if (baseline.Removed && source.ID == 0 && id is 64049762 or 5318639 or 14883228)
             return new(false, -8, "no confirmed target for targeted removal");
         if (baseline.Removed && source.ID == 0) return new(true, 0, "removal only, unknown source");
-        return baseline.Removed ? new(true, 0, "removes a body, effect still resolves") : new(true, 0, "follow-up");
+        return baseline.Removed ? new(true, -0.5, "removes a body, effect still resolves", false, true) : new(true, 0, "follow-up");
     }
 }

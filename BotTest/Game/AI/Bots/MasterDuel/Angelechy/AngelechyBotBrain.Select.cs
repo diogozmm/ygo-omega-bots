@@ -190,7 +190,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (score == null)
                 return null;
 
-            var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) }).OrderByDescending(x => x.Score).Take(take).ToList();
+            var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) +
+                (IsMine(card) ? Planning.ChainResolution.CostRelief(_tracker.Activator, card, hint, minimum) : 0) }).OrderByDescending(x => x.Score).Take(take).ToList();
             foreach (var x in ordered)
                 ConsumeIntent(cards[x.Index], hint);
             return ordered.Select(x => (byte)x.Index).ToList();

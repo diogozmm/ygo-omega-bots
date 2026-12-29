@@ -130,6 +130,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private sealed class View
         {
+            public DynamicCard Attacker;
+            public DynamicCard Defender;
             public List<DynamicCard> Hand = new();
             public List<DynamicCard> MyMonsters = new();
             public List<DynamicCard> MySpells = new();
@@ -181,6 +183,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 OppBanished = (await field.GetCardsInLocation(CardLocation.Removed, 1)).Select(Mask).ToList(),
                 // Hidden zones: only their size is public.
                 OppHandCount = info.EnemySide.Hand?.Length ?? 0,
+                Attacker = info.EnemySide.HasBattlingMonster ? Mask(info.EnemySide.BattlingMonster) : default,
+                Defender = info.OwnSide.HasBattlingMonster ? info.OwnSide.BattlingMonster : default,
                 MyLp = info.OwnSide.LifePoints,
                 OppLp = info.EnemySide.LifePoints
             };

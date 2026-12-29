@@ -163,7 +163,11 @@ Angelechy, Elfnote, Dark Magician Girls e Power Patron simulam uma interrupção
 
 O modelo considera até duas categorias distintas entre as cartas ocultas, sem reposição. Se houver mais de duas, considera as duas primeiras categorias distintas de uma compra simulada. A chance inicial de o adversário guardar a resposta é uma hipótese de 35%, com peso de quatro observações. Respostas públicas na primeira oportunidade reduzem essa estimativa. Respostas depois de outras jogadas compatíveis no turno a aumentam. A estimativa é reiniciada a cada duelo. O log `[ROBUST]` mostra a estimativa em `hold`, as respostas adiadas em `held` e a recuperação após a primeira interrupção.
 
-Os testes incluem situações reconstruídas de cinco duelos locais. Eles verificam decisões específicas e não exigem o Omega aberto.
+Na Battle Phase adversária, os cinco bots estimam o dano dos ataques restantes com base nas cartas visíveis. Blitzclique e Blitzclique Genesys podem usar Breakaway mesmo sem uma corrente adversária. Ao devolver Emi à mão, o bot compara o dano após a primeira remoção com o cenário em que Emi também resolve. Ele volta a conferir os alvos antes de escolher a segunda carta.
+
+No registro de decisões, `[DEFEND]` indica uma resposta para reduzir o dano e `[EVADE]` indica que o bot tentou retirar um alvo do campo. Cada entrada `[DECLINED]` corresponde a uma opção recusada em uma consulta do Omega. A mesma carta pode aparecer várias vezes no mesmo turno.
+
+Os testes incluem situações reconstruídas de duelos locais. Eles verificam decisões específicas e não exigem o Omega aberto.
 
 ```sh
 for projeto in Tests/*Scenarios; do

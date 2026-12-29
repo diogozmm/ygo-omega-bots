@@ -70,6 +70,12 @@ Run the game and dashboard on the same computer. The dashboard listens on `local
 
 Card effect coverage varies by deck. [Dashboard deck catalog](BotTest/Web/DeckCatalog.cs)
 
+## Reading defensive decisions
+
+During the opponent’s Battle Phase, the five advanced bots estimate damage from the remaining visible attackers. Blitzclique and Blitzclique Genesys can use Breakaway even when the opponent has not started a chain. When returning Emi to the hand, the bot compares damage after the first removal with the outcome if Emi also resolves. It checks the available targets again before choosing the second card.
+
+In a decision log, `[DEFEND]` marks an attempt to reduce damage and `[EVADE]` marks an attempt to move a targeted card out of harm’s way. Each `[DECLINED]` entry records one option skipped at one Omega prompt. The same card can appear several times in a turn.
+
 ## Request a new bot
 
 I accept requests for new bots. Open a GitHub issue with the deck or archetype you want to play against and the format you play. If you have a decklist, include a YDKE code, an Omega code, or a link. You can also mention any combos or interactions you'd like the bot to handle. [Request a new bot](https://github.com/diogozmm/ygo-omega-bots/issues/new?template=bot-request.md)

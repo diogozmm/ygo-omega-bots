@@ -109,9 +109,25 @@ public sealed partial class BlitzcliqueBotBrain
         return before > after || RecoveryPressure > 0 && before == 0;
     }
 
+    internal bool OgreRecovery(View v)
+    {
+        if (!GenesysRoutes || _normalSummonUsed || v.FreeMonsterZones < 2 || !v.InHand(Kamra) || Used(Kamra, 0) ||
+            !v.InHand(GhostOgre) || v.MyMonsters.Count != 0 || _searchLocked ||
+            LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent) ||
+            v.MyField.Any(c => KamraCost(c, v) > 0)) return false;
+        if (v.OppMonsters.Count == 0) return RecoveryPressure >= 2 && !v.InHand(Breakaway)
+            && !v.InHand(Steppleader) && !v.OnMyField(Steppleader);
+        // Compare keeping Ogre with a known blocker plus a draw. Do not assume the draw solves the board.
+        var hits = Planning.DefensiveSimulator.NextHits(v.OppMonsters).ToArray();
+        int open = Planning.DefensiveSimulator.Incoming(hits, Array.Empty<Planning.DefensiveSimulator.Block>());
+        int guarded = Planning.DefensiveSimulator.Incoming(hits, new[] { new Planning.DefensiveSimulator.Block(v.Hand.First(c => c.IsCode(Kamra)).Defense) });
+        return open > guarded && (RecoveryPressure > 0 || open >= v.MyLp || v.Hand.Count <= 3);
+    }
+
     internal double KamraCost(DynamicCard c, View v)
     {
         // Both callers restrict costs to our own field before scoring.
+        if (c.HasStatus(Status.LeaveConfirmed | Status.DestroyConfirmed | Status.Chaining)) return -10;
         if (v.BanishInstead && c.IsCode(Alternator) && !v.OppField.Any()) return -8;
         if (GenesysRoutes && c.IsCode(Prison) && c.IsFacedown() && !Used(Prison, 1) && !_handOnly && RemainingInDeck(v, Kamra) > 0)
             return 14;
@@ -124,8 +140,9 @@ public sealed partial class BlitzcliqueBotBrain
             if ((removal >= 1 || RecoveryPressure >= 2) && (!liveSearch || RecoveryPressure >= 2))
                 return Math.Min(11, 4 + RecoveryPressure + removal * 0.6);
         }
-        if (GenesysRoutes && c.IsCode(GhostOgre) && (_ogrePayment || RecoveryPressure >= 2) &&
-            !_searchLocked && v.MyMonsters.Count == 1 && !v.OppMonsters.Any()) return 5;
+        if (GenesysRoutes && c.IsCode(GhostOgre) && !_searchLocked && v.MyMonsters.Count == 1 &&
+            (_ogrePayment || RecoveryPressure >= 2 && !v.OppMonsters.Any()) &&
+            !LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent)) return 7;
         if (c.IsCode(HideoutCoulomb))
         {
             double cost = CoulombCost(v);
@@ -137,6 +154,21 @@ public sealed partial class BlitzcliqueBotBrain
         }
         if (c.IsCode(Alternator) && c.IsFacedown() && SpareAlternator(v)) return 8;
         if (c.IsCode(PairBear) && c.IsFacedown() && RebuildWithPair(v, true)) return 6;
+        if (GenesysRoutes && c.IsCode(Steppleader))
+        {
+            bool deploy = !c.IsDisabled() && !Used(Steppleader, 1) && v.FreeMonsterZones > 0 &&
+                v.Hand.Any(h => IsThunder(h) || h.IsCode(BlitzMonsters) || h.IsCode(ThunderKing));
+            bool recycle = !c.IsDisabled() && !Used(Steppleader, 0) && !ExosisterGraveTrigger(v) &&
+                v.MyGrave.Any(IsThunder) && !v.BanishInstead;
+            if (deploy || recycle) return -10;
+            bool available(int id) => !_searchLocked && !Used(id, 1) &&
+                v.MyMonsters.Any(x => x.IsFaceup() && !x.IsDisabled() && x.IsCode(id));
+            int searches = 0;
+            if (available(EmiBlitzclique) && RemainingInDeck(v, Alternator) + RemainingInDeck(v, ReturnStroke) > 0) searches++;
+            if (available(GrainBlitzclique) && new[] { HideoutCoulomb, Breakaway, Overvolt, Steppleader }
+                .Any(id => RemainingInDeck(v, id) > 0)) searches++;
+            return 3 + 5 * searches;
+        }
         if (c.IsCode(Steppleader) && !Used(c.ID, 1)) return -10;
         return Fodder(c.ID, c.IsFacedown(), !_handOnly && RemainingInDeck(v, Kamra) > 0 && !Used(c.ID, 1), _searchLocked);
     }
@@ -175,13 +207,11 @@ public sealed partial class BlitzcliqueBotBrain
         bool monster = v.OppMonsters.Count > 0, board = v.OppField.Any();
         bool recruit = RemainingInDeck(v, Kamra) > 0 && !_handOnly;
         bool kamra = v.InHand(Kamra) && !Used(Kamra, 0);
-        if (GenesysRoutes && kamra && RecoveryPressure >= 2 && v.MyMonsters.Count == 0 &&
-            !_normalSummonUsed && !_searchLocked && !v.OppMonsters.Any() && !v.MyField.Any(c => KamraCost(c, v) > 0) &&
-            !v.InHand(Breakaway) && !v.InHand(Steppleader) && !v.OnMyField(Steppleader))
+        if (OgreRecovery(v))
         {
             var tuner = (state.SummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c => c.IsCode(GhostOgre));
             if (tuner.ID > 0 && !Used(Kamra, 0))
-                yield return new(43, $"Normal Summon {Name(tuner)}", "rebuild with Kamra, draw and 2000 ATK",
+                yield return new(43, $"Normal Summon {Name(tuner)}", "prepare Kamra using Ogre, recheck before drawing",
                     () => { _ogrePayment = true; return NormalSummon(tuner); });
         }
         bool armed = v.MySpells.Any(c => c.IsFacedown() && c.IsCode(Prison, Escape) && !Used(c.ID, 1));

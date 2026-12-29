@@ -83,7 +83,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 LogExtra(state, view, header, candidates, top.Adjusted > 0 ? candidates[top.Index].Label : "leave phase", top.Adjusted);
                 if (top.Adjusted <= 0) return LeaveMainPhase(state, view, header);
                 var chosen = candidates[top.Index];
-                if (header.CurrentTurn > 1 && chosen.Label.StartsWith("Normal Summon ") && !chosen.Reason.StartsWith("prepare Extra:"))
+                if (header.CurrentTurn > 1 && chosen.Label.StartsWith("Normal Summon ") && !chosen.Reason.StartsWith("prepare Extra:") && !chosen.Reason.StartsWith("prepare Kamra"))
                 {
                     var normal = (state.SummonableCards ?? Array.Empty<DynamicCard>()).FirstOrDefault(c => (chosen.Label == $"Normal Summon {Name(c)}" || c.IsCode(VortexTrooper) && chosen.Label == "Normal Summon Vortex Trooper"));
                     var safe = Planning.DefensiveSimulator.SaferSet(state.MonsterSetableCards, normal, view.OppMonsters, view.MyMonsters, view.MyLp);
@@ -273,12 +273,24 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
             };
         }
 
+        internal static (int Added, bool Lethal, bool Material) TokenRisk(View v, bool trapTuner)
+        {
+            var hits = Planning.DefensiveSimulator.NextHits(v.OppMonsters).ToArray();
+            var blocks = v.MyMonsters.Select(Planning.DefensiveSimulator.Ally).ToArray();
+            int before = Planning.DefensiveSimulator.Incoming(hits, blocks);
+            int power = 2000 - v.ThundersOnField * 300 * v.MySpells.Count(c => c.IsCode(Alternator) && c.IsFaceup() && !c.IsDisabled());
+            int after = Planning.DefensiveSimulator.Incoming(hits.Append(new Planning.DefensiveSimulator.Threat(power)), blocks);
+            bool tuner = v.OppMonsters.Any(c => c.IsFaceup() && c.HasType(CardType.Tuner));
+            return (Math.Max(0, after - before), v.MyLp > 0 && after >= v.MyLp && after > before, tuner || trapTuner);
+        }
+
         internal bool UnsafeToken(View v)
         {
             bool clear = v.FreeMonsterZones > 0 && !LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent) &&
                 (EmiTriggerAvailable && RemainingInDeck(v, EmiBlitzclique) > 0 ||
                  !Used(SurgeBlitzclique, 0) && (v.InHand(SurgeBlitzclique) || RemainingInDeck(v, SurgeBlitzclique) > 0));
-            bool exposed = v.MyLp <= 2000 || _matchup == Matchup.Labrynth && OpponentHasASet(v);
+            var risk = TokenRisk(v, _matchup == Matchup.Labrynth && OpponentHasASet(v));
+            bool exposed = v.MyLp <= 2000 || risk.Lethal || risk.Material;
             return exposed && !clear && !(v.InHand(Breakaway) && !Used(Breakaway, 0) && v.MyMonsters.Any(IsThunder));
         }
 
@@ -396,8 +408,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 // Labrynth's Ashtra Traps become a Level 1 Tuner and Synchro at once: our Level 6 token is the other
                 // material (seen live: Ashtra's Howl + Mech Beast Token -> Black Rose Moonlight Dragon on our turn).
                 bool tokenFeedsSynchro = _matchup == Matchup.Labrynth && OpponentHasASet(view);
-                if (tokenFeedsSynchro)
-                    score -= 10;
+                var risk = TokenRisk(view, tokenFeedsSynchro);
+                score -= (risk.Material ? 10 : 0) + (risk.Lethal ? 12 : Math.Min(6, risk.Added / 500));
                 string reason = _matchup switch
                 {
                     Matchup.SkyStriker => "token occupies their Main Monster Zone (turns off Sky Striker Spells) + search",
@@ -405,7 +417,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                     Matchup.Labrynth when tokenFeedsSynchro => "search a Blitzclique monster (held back: their Set Ashtra Trap can Synchro with the token)",
                     _ => "search a Blitzclique monster and give our hand effects a destruction target"
                 };
-                yield return new IdleCandidate(score, "Coulomb effect", reason, () =>
+                yield return new IdleCandidate(score, "Coulomb effect", reason + $", added damage {risk.Added}, lethal risk {risk.Lethal}, Synchro risk {risk.Material}", () =>
                 {
                     _currentOpener ??= "Coulomb";
                     return Activate(coulombEffect, HideoutCoulomb, 1, Pending.CoulombSearch);
@@ -444,8 +456,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
                 else
                 {
                     double removal = targets.Take(1 + extraBodies).Sum();
-                    score = removal > 0 || view.MyMonsters.Count == 0 ? 60 + removal * 4 + extraBodies * 3 : 0;
-                    reason = removal > 0 ? $"Summon {1 + extraBodies} Thunder(s) and destroy up to that many opponent cards" : "nothing worth destroying, keep it as an interruption";
+                    bool push = state.CanBattlePhase && phase == DuelPhase.Main1 && header.CurrentTurn > 1 &&
+                        !view.OppMonsters.Any() && DirectDamage(view) < view.OppLp;
+                    bool shield = !view.OnMyField(WhiskerBlitzclique) && (view.ThundersOnField + extraBodies > 0 ||
+                        Planning.DefensiveSimulator.NextTurn(view.OppMonsters, view.MyMonsters) >= view.MyLp);
+                    score = removal > 0 || view.MyMonsters.Count == 0 ? 60 + removal * 4 + extraBodies * 3 :
+                        push ? 57 : shield ? 44 : 0;
+                    reason = removal > 0 ? $"Summon {1 + extraBodies} Thunder(s) and destroy up to that many opponent cards" :
+                        push ? "add direct damage while the destruction window is open" : "establish a blocker or a live negate";
                 }
 
                 if (score > 0)
@@ -756,6 +774,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
         {
             if (_idleActions <= MaxIdleActionsPerTurn && PositionAction(state, view, header, true) is { } move)
                 return move;
+            if (_idleActions <= MaxIdleActionsPerTurn && !view.MyMonsters.Any() && view.FreeMonsterZones > 0)
+            {
+                var fallback = Planning.DefensiveSimulator.EmptyField(state, view.OppMonsters, view.MyLp, view.OppLp,
+                    header.CurrentTurn > 1 && state.CanBattlePhase && (DuelPhase)header.CurrentPhase == DuelPhase.Main1, out var reason);
+                Log(header, "EMPTY", reason);
+                if (fallback is { } rescue) return rescue;
+            }
             if ((DuelPhase)header.CurrentPhase == DuelPhase.Main1 && state.CanBattlePhase && header.CurrentTurn > 1)
             {
                 bool anyAttack = view.MyMonsters.Any(card => card.IsFaceup() && card.IsAttack() && card.Attack > 0);

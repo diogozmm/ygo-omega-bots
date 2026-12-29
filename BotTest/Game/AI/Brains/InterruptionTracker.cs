@@ -85,8 +85,19 @@ namespace BotTest.Game.AI.Brains
         private readonly HashSet<int> _knownSearchLocks;
 
         private readonly ChainEvidence _chain = new();
+        internal readonly ShifterWindow Shifter = new();
         public DynamicCard Activator => _chain.Source;
         internal DynamicCard PossibleMonster => _chain.PossibleMonster;
+
+        internal double SummonThreat(IEnumerable<DynamicCard> offers, ref string why)
+        {
+            // Restrict inference to prompts consistent with monster activation or deck access.
+            var c = PossibleMonster;
+            if (Activator.ID > 0 || c.ID <= 0 || !OpponentKnowledge.TryGet(c.ID, out var info) ||
+                !offers.Any(o => o.IsCode(59438930, 58916810, 14558127, 14558128))) return 0;
+            why += $", possible on-summon effect of {_nameOf(c.ID)}, unconfirmed";
+            return Math.Min(7, info.Value - 0.5);
+        }
 
         // Keep identity and coordinates across cost prompts. A later prompt can
         // contain a different copy, an alternate artwork or a reused zone.
@@ -177,6 +188,7 @@ namespace BotTest.Game.AI.Brains
             Rebuilding = false;
             _responseTarget = null;
             _chain.Clear();
+            Shifter.Reset();
             _last = null;
             _turn = -1;
             _expectedRemovals = 0;
@@ -248,6 +260,7 @@ namespace BotTest.Game.AI.Brains
 
             if (obs.AtIdle || obs.NewTurn) _responseTarget = null;
             _chain.Observe(obs);
+            Shifter.Observe(obs.Turn, obs.OppGrave, obs.OppMonsters);
             var current = Snapshot.From(obs, _isOurCard);
             var found = new List<InterruptionEvent>();
             if (obs.MyTurn && _last != null)

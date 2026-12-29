@@ -118,7 +118,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             if (score == null)
                 return null;
 
-            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) }).OrderByDescending(x => x.Score).ToList();
+            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) +
+                (IsMine(c) ? Planning.ChainResolution.CostRelief(_tracker.Activator, c, hint, minimum) : 0) }).OrderByDescending(x => x.Score).ToList();
             int take = need;
             if (hint == DHint.SPSUMMON && _pending == Pending.PendulumSummon)
                 take = Math.Clamp(ordered.Count(x => x.Score > 0), need, Math.Max(need, Math.Min(maximum, view.FreeMonsterZones)));

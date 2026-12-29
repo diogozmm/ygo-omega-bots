@@ -32,7 +32,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Blitzclique
 
         internal int MainFinish(View v, IdleCmdData state, BotStateHeader header)
         {
-            if (!GenesysRoutes || !state.CanBattlePhase || header.CurrentTurn <= 1 ||
+            if (!state.CanBattlePhase || header.CurrentTurn <= 1 ||
                 (DuelPhase)header.CurrentPhase != DuelPhase.Main1 ||
                 !TryActivableFrom(state, WhiskerBlitzclique, CardLocation.Hand, 0, out _)) return 0;
             int pending = DirectDamage(v);

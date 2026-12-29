@@ -35,6 +35,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             int choice = DecideChain(options, view, header);
             if (choice < 0 && context.StateData.Forced && cards.Length > 0)
                 choice = 0;
+            foreach (var skipped in options.Where(o => o.Index != choice))
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(skipped.Card, skipped.Description, skipped.Index, choice, FindActivator(view)));
             return choice;
         }
 
@@ -44,7 +46,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             EnsurePlayerIndex(header);
             var view = await BeginDecisionAsync(context, ct);
             var option = Classify(0, context.StateData.EffectCard, context.StateData.Description, view, header);
-            return DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            bool accepted = DecideChain(new List<ChainOption> { option }, view, header) == 0;
+            if (!accepted)
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(option.Card, option.Description, 0, -1, FindActivator(view)));
+            return accepted;
         }
 
         private ChainOption Classify(int index, DynamicCard card, int description, View view, BotStateHeader header)
@@ -107,8 +112,29 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
         {
             if (options.Count == 0)
                 return -1;
+            if (_tracker.Shifter.Reconcile(header.CurrentTurn, options.Select(o => o.Card)))
+                Log(header, "SHIFTER", "Legal graveyard cost supersedes inferred banishment.");
             bool theirTurn = IsOpponentTurn(header);
-            bool opponentChained = OpponentChained(header);
+            bool opponentChained = OpponentChained(header) ||
+                options.Any(o => Planning.ChainResolution.Threatened(FindActivator(view), o.Card));
+            if (theirTurn && Planning.BattleWindow.Open((DuelPhase)header.CurrentPhase))
+            {
+                var defense = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
+                if (defense.Lethal)
+                {
+                    var block = options.Where(o => o.Kind == OptionKind.Tempo &&
+                        o.Card.IsCode(DarkMagicalCurtain, MagicianNavigation) && InLoc(o.Card, CardLocation.SpellZone))
+                        .Select(o => (Option: o, Count: o.Card.IsCode(MagicianNavigation) ? 2 : 1))
+                        .Where(x => x.Count <= view.FreeMonsterZones && defense.After(blockers: x.Count) < defense.Damage)
+                        .OrderBy(x => defense.After(blockers: x.Count)).ThenBy(x => x.Option.Cost).FirstOrDefault();
+                    if (block.Option != null)
+                    {
+                        _respondingWith = block.Option.Card.ID;
+                        Log(header, "DEFEND", $"{block.Option.Label}: {defense.Damage} -> {defense.After(blockers: block.Count)} incoming.");
+                        return block.Option.Index;
+                    }
+                }
+            }
             var phase = (DuelPhase)header.CurrentPhase;
 
             // 1. Answers to an opponent activation.
@@ -118,6 +144,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
                     view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
+                if (activator.ID == 0) threat = Math.Max(threat, _tracker.SummonThreat(options.Select(o => o.Card), ref why));
+                if (IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStep)
+                    threat = Math.Max(threat, Planning.DefensiveSimulator.TargetPressure(activator, view.OppMonsters, view.MyMonsters, view.MyLp, ref why));
                 string key = $"{activator.ID}:{activator.CurrentCoordinates.Location}:{activator.CurrentCoordinates.Sequence}:{header.CurrentTurn}:{_tracker.ResponseWindow}";
                 bool already = _answeredActivations.Contains(key) || (activator.ID > 0 && activator.Negator.Location != 0);
 
@@ -146,11 +175,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
 
                     // Instant-speed DM summon into Dark Magical Circle: banish the card that matters before their line resolves.
                     var circleLive = view.MySpells.Any(c => c.IsFaceup() && c.IsCode(DarkMagicalCircle)) && !_used.Contains("CIRCLE2");
-                    var summoner = options.Where(o => o.Kind == OptionKind.Tempo && o.Card.IsCode(DarkMagicalCurtain, MagicianNavigation) && InLoc(o.Card, CardLocation.SpellZone)).OrderBy(o => o.Cost).FirstOrDefault();
+                    var summoner = options.Where(o => o.Kind == OptionKind.Tempo && o.Card.IsCode(DarkMagicalCurtain, MagicianNavigation) && InLoc(o.Card, CardLocation.SpellZone)).OrderByDescending(o => Planning.ChainResolution.Threatened(activator, o.Card)).ThenBy(o => o.Cost).FirstOrDefault();
                     bool exposed = summoner != null && theirTurn && view.MyLp > 0 &&
                         Planning.DefensiveSimulator.Incoming(view.OppMonsters.Where(c => c.IsFaceup() && c.IsAttack()).Select(Planning.DefensiveSimulator.Enemy),
                             view.MyMonsters.Select(Planning.DefensiveSimulator.Ally)) >= view.MyLp;
-                    if (summoner != null && theirTurn && (circleLive && threat >= 6 || exposed) && view.FreeMonsterZones > 0)
+                    if (summoner != null && theirTurn && (circleLive && threat >= 6 || exposed || Planning.ChainResolution.Threatened(activator, summoner.Card)) && view.FreeMonsterZones > 0)
                     {
                         _answeredActivations.Add(key);
                         _responsesThisTurn++;

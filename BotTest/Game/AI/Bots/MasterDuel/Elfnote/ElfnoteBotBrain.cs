@@ -108,6 +108,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
 
         private sealed class View
         {
+            public DynamicCard Attacker;
+            public DynamicCard Defender;
             public List<DynamicCard> Hand = new();
             public List<DynamicCard> MyMonsters = new();
             public List<DynamicCard> MySpells = new();
@@ -149,6 +151,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
                 OppGrave = await field.GetCardsInLocation(CardLocation.Grave, 1),
                 OppBanished = (await field.GetCardsInLocation(CardLocation.Removed, 1)).Select(Mask).ToList(),
                 OppHandCount = info.EnemySide.Hand?.Length ?? 0,
+                Attacker = info.EnemySide.HasBattlingMonster ? Mask(info.EnemySide.BattlingMonster) : default,
+                Defender = info.OwnSide.HasBattlingMonster ? info.OwnSide.BattlingMonster : default,
                 MyLp = info.OwnSide.LifePoints,
                 OppLp = info.EnemySide.LifePoints
             };

@@ -35,6 +35,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             int choice = DecideChain(options, view, header, context.StateData.Forced);
             if (choice < 0 && context.StateData.Forced && cards.Length > 0)
                 choice = 0;
+            foreach (var skipped in options.Where(o => o.Index != choice))
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(skipped.Card, skipped.Description, skipped.Index, choice, FindActivator(view)));
             return choice;
         }
 
@@ -44,7 +46,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
             EnsurePlayerIndex(header);
             var view = await BeginDecisionAsync(context, ct);
             var option = Classify(0, context.StateData.EffectCard, context.StateData.Description, view, header);
-            return DecideChain(new List<ChainOption> { option }, view, header, forced: false) == 0;
+            bool accepted = DecideChain(new List<ChainOption> { option }, view, header, forced: false) == 0;
+            if (!accepted)
+                Log(header, "DECLINED", Planning.ChainResolution.Declined(option.Card, option.Description, 0, -1, FindActivator(view)));
+            return accepted;
         }
 
         private void EnsurePlayerIndex(BotStateHeader header)
@@ -84,7 +89,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                 case Mediclius when effect == 1 || (onField && oppTurn): return Make(OptionKind.Sweep, 1.5, "Mediclius (banish itself + all their cards)");
                 case Finmel when onField && (effect == 1 || effect < 0): return Make(oppTurn ? OptionKind.Sweep : OptionKind.Ignore, 1.0, "Finmel negate (quick)");
                 case Graflare when onField && (effect == 1 || effect < 0): return Make(OptionKind.Interruption, 1.0, "Graflare destroy S/T (quick)");
-                case ArsFinite when onField && effect < 0: return Make(OptionKind.Interruption, 1.5, "Ars Magna Finite banish (quick)");
+                case ArsFinite when onField && (effect < 0 || oppTurn && Planning.BattleWindow.Open((DuelPhase)header.CurrentPhase)): return Make(OptionKind.Interruption, 1.5, "Ars Magna Finite banish (quick)");
                 case ArsCorruption when onField && effect < 0: return Make(OptionKind.Interruption, 1.5, "Ars Magna Corruption banish S/T (quick)");
                 case Junora when onField: return Make(OptionKind.Ignore, 99, "Junora column lock");
                 case Terminus when (location & CardLocation.Grave) != 0: return Make(OptionKind.OwnValue, 0, "Terminus (banish the monster our Power Patron battles)");
@@ -99,9 +104,37 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         {
             if (options.Count == 0)
                 return -1;
+            if (_tracker.Shifter.Reconcile(header.CurrentTurn, options.Select(o => o.Card)))
+                Log(header, "SHIFTER", "Legal graveyard cost supersedes inferred banishment.");
 
             bool opponentTurn = IsOpponentTurn(header);
-            bool opponentChained = OpponentChained(header);
+            bool opponentChained = OpponentChained(header) ||
+                options.Any(o => Planning.ChainResolution.Threatened(FindActivator(view), o.Card));
+            if (opponentTurn && Planning.BattleWindow.Open((DuelPhase)header.CurrentPhase))
+            {
+                var defense = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
+                if (defense.Lethal)
+                {
+                    var wipe = options.FirstOrDefault(o => o.Kind == OptionKind.Sweep && o.Card.IsCode(Mediclius));
+                    if (wipe != null && defense.Attackers.Length > 1)
+                    {
+                        Log(header, "DEFEND", $"Mediclius: clear attackers against {defense.Damage} incoming.");
+                        return wipe.Index;
+                    }
+                    foreach (var response in options.Where(o => o.Kind == OptionKind.Interruption && o.Card.IsCode(ArsFinite)))
+                    {
+                        bool hasSet = Opponent.OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells);
+                        var victim = defense.BestRemoval(c => !Opponent.OpponentKnowledge.Untargetable(c.ID, hasSet));
+                        if (victim.ID <= 0) continue;
+                        _pendingCard = response.Card.ID;
+                        _pending = Pending.Interruption;
+                        _tracker.Aim(_pendingCard, victim);
+                        _responsesThisTurn++;
+                        Log(header, "DEFEND", $"{response.Label}: {defense.Damage} -> {defense.After(victim)} incoming after removing {victim.ID}.");
+                        return response.Index;
+                    }
+                }
+            }
 
             if (opponentTurn)
                 Log(header, "CHAIN", $"offered: {string.Join(", ", options.Select(o => $"{o.Label} ({o.Kind})"))}{(opponentChained ? " | opponent chain open" : "")}");
@@ -135,6 +168,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                     view.OppMonsters, view.OppSpells);
                 string activatorName = activator.ID > 0 ? Name(activator) : "an unidentified activation";
                 double threat = ActivationThreat(activator, view, header, out string why);
+                if (activator.ID == 0) threat = Math.Max(threat, _tracker.SummonThreat(options.Select(o => o.Card), ref why));
+                if (IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStep)
+                    threat = Math.Max(threat, Planning.DefensiveSimulator.TargetPressure(activator, view.OppMonsters, view.MyMonsters, view.MyLp, ref why));
                 // An unseen / unknown activation that Ash can answer touches the Deck: engine access (shared rule).
                 bool activatorKnown = activator.ID > 0 && OpponentKnowledge.TryGet(activator.Alias != 0 ? activator.Alias : activator.ID, out _);
                 bool ashOffered = interruptions.Any(o => o.Card.IsCode(AshBlossom, AshBlossomAlt));
@@ -158,10 +194,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
                         .Select(o => new { Option = o, Fit = InterruptionFit(o, activator, view, header),
                         Line = Planning.ChainResolution.Evaluate(activator, o.Card, view.OppMonsters, view.OppGrave.Count) })
                         .Where(x => x.Fit > 0 && x.Line.Useful)
-                        .OrderByDescending(x => x.Fit + x.Line.Adjustment)
+                        .OrderByDescending(x => x.Fit + Planning.ChainResolution.ResponsePriority(x.Line, activator, x.Option.Card))
                         .ThenBy(x => x.Option.Cost)
                         .FirstOrDefault();
 
+                    if (best != null && best.Line.StopsEffect && threat > 0 && Planning.ChainResolution.Threatened(activator, best.Option.Card))
+                    {
+                        threshold = Math.Min(threshold, threat - best.Option.Cost);
+                        thresholdWhy += ", targeted interruption";
+                    }
                     if (best != null && threat - best.Option.Cost >= threshold)
                     {
                         _answeredActivations.Add(activationKey);
@@ -233,7 +274,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.PowerPatron
         private double ActivationThreat(DynamicCard activator, View view, BotStateHeader header, out string why)
         {
             if (activator.IsCode(Planning.ChainResolution.TwinTwisters))
-                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, false, out why);
+                return Planning.ChainResolution.TwisterThreat(activator, view.MySpells, _tracker.Shifter.Active(header.CurrentTurn), out why);
             var reasons = new List<string>();
             double threat;
             ThreatRole role = ThreatRole.Minor;

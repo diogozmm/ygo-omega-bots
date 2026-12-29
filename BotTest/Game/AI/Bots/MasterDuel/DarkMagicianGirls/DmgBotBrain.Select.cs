@@ -242,7 +242,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.DarkMagicianGirls
             };
             if (score == null)
                 return null;
-            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) }).OrderByDescending(x => x.Score).ToList();
+            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) +
+                (IsMine(c) ? Planning.ChainResolution.CostRelief(_tracker.Activator, c, hint, minimum) : 0) }).OrderByDescending(x => x.Score).ToList();
             int take = need;
             if (hint is DHint.DESTROY or DHint.REMOVE or DHint.TARGET)
             {

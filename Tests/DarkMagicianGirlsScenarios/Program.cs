@@ -402,7 +402,7 @@ Console.WriteLine("11. Losing positions reconstructed from the Omega client repl
     var p = Plan(spare, first);
     Check(Has(p, StepKind.SetMonster, x => x.Card == Magikuriboh) && p.Final!.Hand.Contains(Magikuriboh),
         "14:59: use the spare copy to block under Shifter while retaining one for next turn");
-    var window = new DmgBotBrain.ShifterWindow();
+    var window = new BotTest.Game.AI.Brains.ShifterWindow();
     window.Observe(1, 1, 0, true);
     window.Observe(2, 1, 0, false);
     Check(window.Active(2), "Shifter persists through the following turn");

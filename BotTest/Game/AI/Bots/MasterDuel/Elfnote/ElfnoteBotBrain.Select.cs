@@ -182,7 +182,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Elfnote
             };
             if (score == null)
                 return null;
-            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) }).OrderByDescending(x => x.Score).ToList();
+            var ordered = cards.Select((c, i) => new { Index = i, Score = score(c) +
+                (IsMine(c) ? Planning.ChainResolution.CostRelief(_tracker.Activator, c, hint, minimum) : 0) }).OrderByDescending(x => x.Score).ToList();
             if (minimum <= 0 && ordered[0].Score < 0)
                 return new List<byte>();
             return ordered.Take(need).Select(x => (byte)x.Index).ToList();

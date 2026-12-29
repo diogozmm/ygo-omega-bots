@@ -90,7 +90,7 @@ internal sealed class BlitzcliqueComboPlanner
         }
         foreach (int id in Field.Distinct())
         {
-            if (!Ready(id, 1)) continue;
+            if (!Ready(id, 1) || Locked && id != CrackleBlitzclique) continue;
             bool used = id switch
             {
                 SurgeBlitzclique => Search(EmiBlitzclique, WhiskerBlitzclique, GrainBlitzclique, CrackleBlitzclique),
@@ -176,6 +176,12 @@ internal sealed class BlitzcliqueComboPlanner
         if (++Summons == 5) gain -= 14 * Nibiru;
     }
 
+    private bool KamraMaterial(Target t) =>
+        t.Own is Prison or Escape or VortexTrooper or GhostOgre or Alternator or PairBear or HideoutCoulomb ||
+        FutureRoutes && t.Own == Steppleader && t.Value > 0 &&
+        (!Ready(Steppleader, 1) || !Hand.Any(Thunder.Contains)) &&
+        (GraveRisk || BanishInstead || !Ready(Steppleader) || !Grave.Any(Thunder.Contains));
+
     private IEnumerable<(string Label, int Card)> Actions()
     {
         if (SpellZones > 0 && Hand.Contains(Prison) && Ready(Prison) && !Locked)
@@ -186,7 +192,7 @@ internal sealed class BlitzcliqueComboPlanner
         if (SpareTrap && SpellZones > 0 && Free > 0 && Hand.Contains(Kamra) && Ready(Kamra) &&
             Hand.Contains(Alternator) && Targets.Any(t => t.Own == 0 && t.Value >= 1))
             yield return ("Set spare Alternator", Alternator);
-        if (Free > 0 && Hand.Contains(Kamra) && Ready(Kamra) && Targets.Any(t => t.Own is Prison or Escape or VortexTrooper or GhostOgre or Alternator or PairBear or HideoutCoulomb))
+        if (Free > 0 && Hand.Contains(Kamra) && Ready(Kamra) && Targets.Any(KamraMaterial))
             yield return ("Kamra (hand)", Kamra);
         if (FutureRoutes && SpellZones > 0 && Hand.Contains(MysticalSpaceTyphoon) &&
             Targets.Any(t => t.Own == 0 && !t.Monster && t.Value >= 4))
@@ -242,8 +248,9 @@ internal sealed class BlitzcliqueComboPlanner
                 if (!(Hand.Contains(Kamra) ? Search(Escape, Kamra) : Search(Kamra, Escape))) return false;
                 Hand.Remove(id); ToGrave(id); Spend(id); break;
             case "Kamra (hand)":
-                int fuel = Targets.Where(t => t.Own is Prison or Escape or VortexTrooper or GhostOgre or Alternator or PairBear or HideoutCoulomb).MaxBy(t => t.Value)!.Own;
-                if (!Destroy(t => t.Own == fuel)) return false;
+                var payment = Targets.Where(KamraMaterial).MaxBy(t => t.Value);
+                if (payment == null || !Destroy(t => t == payment)) return false;
+                int fuel = payment.Own;
                 Spend(id); Summon(id); Triggers(false); Recruit(fuel);
                 if (fuel is GhostOgre or VortexTrooper && !Locked) gain += 1.5;
                 if (fuel is Escape or Alternator) Destroy(t => t.Own == 0, targeted: false);
@@ -269,9 +276,14 @@ internal sealed class BlitzcliqueComboPlanner
                 Spend(id, 1); EnemyFree--; Targets.Add(new(true, true, 1)); gain -= 1;
                 if (++Summons == 5) gain -= 14 * Nibiru;
                 break;
-            case "Activate Steppleader": Leader = true; Hand.Remove(id); SpellZones--; break;
+            case "Activate Steppleader":
+                Leader = true; Hand.Remove(id); SpellZones--;
+                if (FutureRoutes) Targets.Add(new(false, true, 1, Steppleader));
+                break;
             case "Steppleader effect":
-                Spend(Steppleader, 1); Summon(id); Leader = false; SpellZones++; ToGrave(Steppleader); Triggers(); break;
+                Spend(Steppleader, 1); Summon(id);
+                Targets.RemoveAll(t => t.Own == Steppleader);
+                Leader = false; SpellZones++; ToGrave(Steppleader); Triggers(); break;
             case "Alternator (GY)":
                 if (!Search(Coulomb || Hand.Contains(HideoutCoulomb) ? 0 : HideoutCoulomb, Breakaway, Steppleader, Overvolt)) return false;
                 Spend(Alternator, 2); Grave.Remove(Alternator); break;
@@ -290,9 +302,19 @@ internal sealed class BlitzcliqueComboPlanner
                 break;
             case "Whisker (hand)":
                 Spend(id); HandOnly = true;
-                int count = Planning.SummonTracker.Limit(Math.Min(3, Math.Min(Free, Hand.Count(Thunder.Contains))), 1, Summons, Nibiru, false);
-                Summon(id);
-                for (int i = 1; i < count; i++) Summon(Hand.First(Thunder.Contains));
+                if (Free <= 0 || !Hand.Contains(id)) return false;
+                var group = Hand.Where(Thunder.Contains).Select(t => (Id: t, Score: t switch
+                {
+                    WhiskerBlitzclique => 100.0, EmiBlitzclique or ThunderKing => 8,
+                    CrackleBlitzclique when Ready(t) => 3,
+                    SurgeBlitzclique when Ready(t) && Targets.Any(x => x.Monster) => 2,
+                    GrainBlitzclique when Ready(t) && Targets.Any(x => !x.Monster) => 2,
+                    _ => 7
+                })).OrderByDescending(x => x.Score).ToArray();
+                int count = BlitzcliqueBotBrain.WhiskerCount(group.Select(x => x.Score).ToArray(), Free,
+                    Field.Count(Thunder.Contains), Targets.Count(t => t.Own == 0 && t.Value >= 1), true, DrawRisk >= 1);
+                count = Planning.SummonTracker.Limit(count, 1, Summons, Nibiru, false);
+                foreach (var unit in group.Take(count)) Summon(unit.Id);
                 int removed = 0;
                 while (removed < count && Destroy(t => t.Own == 0 && t.Value >= 1, targeted: false)) removed++;
                 if (removed > 0) Triggers();
@@ -383,7 +405,7 @@ public sealed partial class BlitzcliqueBotBrain
         Recovery = RecoveryPressure, FutureRoutes = GenesysRoutes, OppLp = v.OppLp,
         BackrowAnswers = v.MySpells.Count(c => !c.IsDisabled() && c.IsCode(ForbiddenChalice, InfiniteImpermanence, MysticalSpaceTyphoon)),
         StrokeReady = v.MySpells.Any(c => !c.IsDisabled() && c.IsCode(ReturnStroke)),
-        OgreFuel = GenesysRoutes && RecoveryPressure >= 2 && v.InHand(Kamra) && !v.OppMonsters.Any() && !_searchLocked,
+        OgreFuel = OgreRecovery(v),
         BanishInstead = v.BanishInstead, HandOnly = _handOnly, Extra = v.Extra,
         ArkTarget = v.OppMonsters.Any(c => c.IsFaceup() && c.IsSpecialSummoned && c.IsAttack()),
         KarmaelLive = LiveKarmael(v.OppMonsters, v.OppGrave.Count, _karmaelSpent),
@@ -400,7 +422,7 @@ public sealed partial class BlitzcliqueBotBrain
                 c.IsCode(Alternator, GhostOgre, PairBear) && KamraCost(c, v) > 0))
             .Select(c => new BlitzcliqueComboPlanner.Target(
             (c.CurrentCoordinates.Location & (int)CardLocation.MonsterZone) != 0, c.IsFaceup(),
-            v.MyField.Contains(c) && c.IsCode(Alternator, GhostOgre, PairBear, HideoutCoulomb) ? KamraCost(c, v) : DestroyScore(c, v, true),
+            v.MyField.Contains(c) && c.IsCode(Alternator, GhostOgre, PairBear, HideoutCoulomb, Steppleader) ? KamraCost(c, v) : DestroyScore(c, v, true),
             v.MyField.Contains(c) ? c.ID : 0,
             Planning.ChainResolution.SwapTarget(c), v.MyField.Contains(c) ? 0 : c.ID))
             .Where(t => t.Value > 0).ToList()
