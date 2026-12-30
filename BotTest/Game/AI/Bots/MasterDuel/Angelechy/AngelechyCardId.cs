@@ -25,6 +25,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public const int Terraforming = 73628505;
         public const int DominusPurge = 97045737;     // negate a search; from hand: no DARK/WATER/FIRE monster effects for the Duel
         public const int DominusImpulse = 40366667;   // negate a Special Summon effect; from hand: no LIGHT/EARTH/WIND monster effects for the Duel
+        public const int Raigeki = 12580477;
+        public const int SantaClaws = 46565218;
+        public const int ForbiddenChalice = 25789292;
+        public const int DominusSpark = 6325660;      // banish a monster; from hand: no EARTH/WATER/FIRE/WIND monster effects for the Duel
+        public const int BookOfEclipse = 35480699;
 
         // ---- Main Deck: hand traps ----
         public const int AshBlossom = 14558127;       // FIRE
@@ -67,7 +72,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public static readonly int[] HandTraps = { AshBlossom, GhostMourner, GhostOgre, DrollAndLockBird, EffectVeiler, SkullMeister, PsyFramegearDelta };
 
         /// <summary>Normal Traps (Traptantalizing Tune discard, Typhoon included).</summary>
-        public static readonly int[] NormalTraps = { OpeningToE4, Disturbance, Verdict, DominusPurge, DominusImpulse, Typhoon };
+        public static readonly int[] NormalTraps = { OpeningToE4, Disturbance, Verdict, DominusPurge, DominusImpulse, DominusSpark, Typhoon };
 
         /// <summary>Extra Deck monsters that are not LIGHT/DARK Synchros: blocked by Strategy Score / Opposition.</summary>
         public static bool IsNonLightDarkSynchro(int id) => id is CrystronPhoenix or DoomedDragon;
@@ -91,8 +96,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public static bool IsPiece(int id) => Array.IndexOf(Pieces, id) >= 0;
         public static bool IsAngelechySpellTrap(int id) => Array.IndexOf(AngelechySpells, id) >= 0 || Array.IndexOf(AngelechyTraps, id) >= 0;
         public static bool IsAngelechy(int id) => IsPiece(id) || IsAngelechySpellTrap(id);
-        public static bool IsSpellTrap(int id) => IsAngelechySpellTrap(id) || id is PotOfProsperity or FoolishBurialGoods or Terraforming or DominusPurge or DominusImpulse or TraptantalizingTune or Typhoon;
-        public static bool IsTrap(int id) => Array.IndexOf(AngelechyTraps, id) >= 0 || id is DominusPurge or DominusImpulse or Typhoon;
+        public static bool IsSpellTrap(int id) => IsTrap(id) || Array.IndexOf(AngelechySpells, id) >= 0 ||
+            id is PotOfProsperity or FoolishBurialGoods or Terraforming or TraptantalizingTune or BookOfEclipse or Raigeki or ForbiddenChalice;
+        public static bool IsTrap(int id) => IsNormalTrap(id);
         public static bool IsNormalTrap(int id) => Array.IndexOf(NormalTraps, id) >= 0;
 
         public static int Level(int id) => id switch
@@ -129,6 +135,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             [Disturbance] = "Angelechy Disturbance", [Verdict] = "Angelechy Verdict", [PotOfProsperity] = "Pot of Prosperity",
             [FoolishBurialGoods] = "Foolish Burial Goods", [Terraforming] = "Terraforming", [DominusPurge] = "Dominus Purge",
             [DominusImpulse] = "Dominus Impulse", [AshBlossom] = "Ash Blossom & Joyous Spring", [GhostMourner] = "Ghost Mourner & Moonlit Chill",
+            [Raigeki] = "Raigeki", [SantaClaws] = "Santa Claws", [ForbiddenChalice] = "Forbidden Chalice",
+            [DominusSpark] = "Dominus Spark", [BookOfEclipse] = "Book of Eclipse",
             [GhostOgre] = "Ghost Ogre & Snow Rabbit", [DrollAndLockBird] = "Droll & Lock Bird", [EffectVeiler] = "Effect Veiler",
             [Shatranga] = "Angelechy Shatranga", [Enlisted] = "Angelechy Enlisted", [Castellan] = "Angelechy Castellan",
             [Seneschal] = "Angelechy Seneschal", [Bastion] = "Angelechy Bastion", [Destrier] = "Angelechy Destrier",

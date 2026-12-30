@@ -56,6 +56,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public int Return;
         public List<int> Summons = new();
         public List<int> Places = new();
+        public bool ReplacementDraw;
         public List<int> Searches = new();
         public List<int> Sends = new();
         public List<int> CostSends = new();
@@ -65,7 +66,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         public PlanStep Clone() => new()
         {
-            Kind = Kind, Card = Card, Tags = Tags, Discard = Discard, Give = Give, FieldChoice = FieldChoice, Return = Return,
+            Kind = Kind, Card = Card, Tags = Tags, ReplacementDraw = ReplacementDraw, Discard = Discard, Give = Give, FieldChoice = FieldChoice, Return = Return,
             Summons = new List<int>(Summons), Places = new List<int>(Places), Searches = new List<int>(Searches),
             Sends = new List<int>(Sends), CostSends = new List<int>(CostSends), Materials = new List<int>(Materials)
         };
@@ -82,6 +83,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (Materials.Count > 0) sb.Append(" mats ").Append(string.Join("+", Materials.Select(Short)));
             if (Summons.Count > 0) sb.Append(" SS ").Append(string.Join("/", Summons.Select(Short)));
             if (Places.Count > 0) sb.Append(" place ").Append(string.Join(">", Places.Select(Short)));
+            if (ReplacementDraw) sb.Append(" search -> possible draw");
             if (Searches.Count > 0) sb.Append(" add ").Append(string.Join("/", Searches.Select(Short)));
             if (Sends.Count > 0) sb.Append(" deck->GY ").Append(string.Join("/", Sends.Select(Short)));
             return sb.ToString();
@@ -94,6 +96,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
     {
         public int Id;
         public bool Negated;
+        public bool FaceDown;
         public bool Temp;   // summoned by Seneschal: negated, returns to the Extra Deck when it leaves
         public bool Emz;
         public int BonusAtk;
@@ -101,6 +104,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public int Seq = -1;  // zone; Omega places center-out (2,1,3,0,4) whatever the bot asks
 
         public int Column => Seq switch { 5 => 1, 6 => 3, _ => Seq };
+        public bool CanUseEffect => !FaceDown && !Negated;
 
         public SimMonster Clone() => (SimMonster)MemberwiseClone();
     }
@@ -119,9 +123,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public bool AttackPosition = true, Disabled, Material;
         public Planning.DefensiveSimulator.Threat Threat => new(Atk, Id, Disabled, Material);
         public bool Monster;
+        public bool Emz;
+        public bool SetSpellTrap;
         public int Column = -1; // seen from our side (their zone t is our column 4 - t)
         public bool FaceUp = true;
         public bool Exo;        // face-up Exosister main monster: transforms into an Xyz when a card leaves our GY
+
+        public bool Unaffected, ReplacesSearch, AvoidBanish;
+        public bool Banishable => !Unaffected && !AvoidBanish && Value > 0;
 
         public OppTarget Clone() => (OppTarget)MemberwiseClone();
     }
@@ -135,6 +144,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public int MyLp = 8000;
         public int OppLp = 8000;
         public double ExosisterGyPenalty;  // value lost per card moved out of our GY (instant Exosister Xyz)
+        public int OppHandCount = -1;
+        public double AddPenalty; // public effect rewarding the opponent for each non-draw addition
         public bool SearchLocked;
         public bool NoDraw;
         public int NodeBudget = 30000;
@@ -142,7 +153,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         {
             Matchup = Matchup, OpponentTurn = OpponentTurn, AllowHandE4 = AllowHandE4, CanAttackAfter = CanAttackAfter,
             MyLp = MyLp, OppLp = OppLp, ExosisterGyPenalty = ExosisterGyPenalty, SearchLocked = SearchLocked || searchLocked, NoDraw = NoDraw,
-            NodeBudget = nodeBudget
+            OppHandCount = OppHandCount, AddPenalty = AddPenalty, NodeBudget = nodeBudget
         };
     }
 
@@ -161,15 +172,37 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public HashSet<string> Used = new();
         public bool SearchLocked;
         public bool NoDraw;
+        public bool BanishInstead;
         public bool SenOnOpp;
-        public int OppFreeMmz = 5;
         public int SenColumn = -1;
+        public bool SenInEmz;
         public List<int> OppFreeZones = new() { 0, 1, 2, 3, 4 };
         public int OppGifts;
         public List<OppTarget> Opp = new();
         public double Bonus;
         public int GyMoves;
         public int Draws;
+        public int NonDrawAdds;
+
+        public bool SearchReplacement => Opp.Any(o => o.ReplacesSearch);
+
+        // Treat an optional opposing replacement as used. Re-read Omega after
+        // resolution. An unknown draw cannot pay a specific future cost.
+        public void ResolveSearch(int id, bool fromGrave = false)
+        {
+            if (SearchReplacement)
+            {
+                Steps[^1].ReplacementDraw = true;
+                if (!NoDraw && !SearchLocked) Draws++;
+                return;
+            }
+            if (fromGrave) { Grave.Remove(id); LeaveGrave(); }
+            else TakeDeck(id);
+            Hand.Add(id);
+            Steps[^1].Searches.Add(id);
+            NonDrawAdds++;
+        }
+
         public int OppGraveSpellTraps;
         public bool DynamicExo;          // variant flag (see AngelechyVariant.DynamicExosisterModel)
         public double ExoTransformCost;  // what one free Exosister Xyz costs us, after the answers we hold
@@ -179,11 +212,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public int FreeSt => Math.Max(0, 5 - Placed.Count - Sets.Count);
         public int FreeMmz => Math.Max(0, 5 - Mons.Count(m => !m.Emz));
         public bool EmzFree => !Mons.Any(m => m.Emz);
+        public int OppSetCount => Opp.Count(target => target.SetSpellTrap);
         public int Ex(int id) => Extra.GetValueOrDefault(id);
         public int Dk(int id) => Deck.GetValueOrDefault(id);
         public bool InHand(int id) => Hand.Contains(id);
         public bool InGrave(int id) => Grave.Contains(id);
-        public int AngelechyMonsterCards => Placed.Count + Mons.Count(m => IsPiece(m.Id)) + (SenOnOpp ? 1 : 0) + OppGifts;
+        public int AngelechyMonsterCards => Placed.Count + Mons.Count(m => !m.FaceDown && IsPiece(m.Id)) + (SenOnOpp ? 1 : 0) + OppGifts;
         public int FairyInGrave => Grave.Count(IsFairySynchro);
 
         public Sim Clone()
@@ -196,8 +230,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 Mons = Mons.Select(m => m.Clone()).ToList(),
                 Deck = new Dictionary<int, int>(Deck), Extra = new Dictionary<int, int>(Extra),
                 Field = Field, Used = new HashSet<string>(Used), SearchLocked = SearchLocked, NoDraw = NoDraw,
-                SenOnOpp = SenOnOpp, OppFreeMmz = OppFreeMmz, SenColumn = SenColumn, OppFreeZones = new List<int>(OppFreeZones), OppGifts = OppGifts, Opp = Opp.Select(o => o.Clone()).ToList(),
-                Bonus = Bonus, GyMoves = GyMoves, Draws = Draws, OppGraveSpellTraps = OppGraveSpellTraps,
+                BanishInstead = BanishInstead, SenOnOpp = SenOnOpp, SenColumn = SenColumn, SenInEmz = SenInEmz,
+                OppFreeZones = new List<int>(OppFreeZones), OppGifts = OppGifts, Opp = Opp.Select(o => o.Clone()).ToList(),
+                Bonus = Bonus, GyMoves = GyMoves, Draws = Draws, NonDrawAdds = NonDrawAdds, OppGraveSpellTraps = OppGraveSpellTraps,
                 DynamicExo = DynamicExo, ExoTransformCost = ExoTransformCost, ExoTransforms = ExoTransforms,
                 Steps = Steps.Select(st => st.Clone()).ToList()
             };
@@ -226,8 +261,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 return -1;
             int zone = OppFreeZones.Min();
             OppFreeZones.Remove(zone);
-            OppFreeMmz = Math.Max(0, OppFreeMmz - 1);
             return 4 - zone;
+        }
+
+        public void ReleaseOppZone(int column)
+        {
+            int zone = 4 - column;
+            if (zone is >= 0 and < 5 && !OppFreeZones.Contains(zone))
+                OppFreeZones.Add(zone);
         }
 
         /// <summary>
@@ -261,17 +302,23 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public void ReturnExtra(int id) => Extra[id] = Ex(id) + 1;
         public void TakeDeck(int id) => Deck[id] = Dk(id) - 1;
 
-        public string Signature()
+        public string Signature(bool trackAdds = false)
         {
             var sb = new StringBuilder();
             void L(IEnumerable<int> ids) { foreach (int id in ids.OrderBy(x => x)) sb.Append(id).Append(','); sb.Append('|'); }
             L(Hand); L(Grave); L(Banished); L(Placed);
             foreach (var st in Sets.OrderBy(x => x.Id)) sb.Append(st.Id).Append(st.Ready ? 'r' : 'n').Append(',');
             sb.Append('|');
-            foreach (var m in Mons.OrderBy(x => x.Id)) sb.Append(m.Id).Append(m.Temp ? 't' : m.Negated ? 'n' : 'a').Append(m.Emz ? 'e' : 'm').Append(',');
+            foreach (var m in Mons.OrderBy(x => x.Id))
+                sb.Append(m.Id).Append(m.Temp ? 't' : m.Negated ? 'n' : 'a').Append(m.Emz ? 'e' : 'm').Append(m.FaceDown ? 'd' : 'u').Append(',');
             sb.Append('|').Append(Field).Append('|');
             foreach (string u in Used.OrderBy(x => x, StringComparer.Ordinal)) sb.Append(u).Append(',');
-            sb.Append('|').Append(SenOnOpp).Append(Opp.Count).Append(ExoTransforms).Append('|').Append(Math.Round(Bonus, 1));
+            sb.Append('|').Append(SenOnOpp).Append(':').Append(SenColumn).Append(':').Append(SenInEmz).Append('|');
+            L(OppFreeZones);
+            if (trackAdds) sb.Append(NonDrawAdds).Append('|');
+            if (SearchReplacement) sb.Append('R').Append(Draws);
+            sb.Append(Opp.Count).Append(':').Append(OppSetCount).Append(':').Append(ExoTransforms)
+                .Append('|').Append(Math.Round(Bonus, 1));
             return sb.ToString();
         }
     }
@@ -290,6 +337,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
     internal static class AngelechyPlanner
     {
+        internal const double ContinueMargin = 0.15;
         private const int MaxDepth = 12;
 
         public static PlanResult Plan(Sim root, PlanContext ctx, Func<PlanStep, bool>? firstStepFilter = null)
@@ -305,7 +353,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             {
                 if (nodes++ > ctx.NodeBudget)
                     return;
-                if (!seen.Add(node.Signature()))
+                if (!seen.Add(node.Signature(ctx.AddPenalty > 0)))
                     return;
 
                 path.Add(node);
@@ -323,7 +371,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
                 if (depth < MaxDepth)
                 {
-                    foreach (var next in Expand(node, ctx))
+                    foreach (var next in Expand(node, ctx, depth == 0 && root.OppSetCount > 0))
                     {
                         if (depth == 0 && firstStepFilter != null && next.Steps.Count > baseSteps && !firstStepFilter(next.Steps[baseSteps]))
                             continue;
@@ -362,20 +410,35 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             var mainLine = LineOf(main);
             if (mainLine != null)
                 lines.Add(mainLine);
-            var firsts = Expand(root, ctx).Where(n => n.Steps.Count > root.Steps.Count).Select(n => n.Steps[root.Steps.Count])
+            bool backRow = root.OppSetCount > 0;
+            // The response happens before placement. Compare each cost once, with its best resolving line.
+            string CandidateKey(PlanStep step) => backRow && step.Kind == StepKind.ProblemIgnition
+                ? $"{step.Kind}:{step.Discard}" : step.Describe();
+            var firsts = Expand(root, ctx, backRow).Where(n => n.Steps.Count > root.Steps.Count).Select(n => n.Steps[root.Steps.Count])
                 .Where(step => firstStepFilter == null || firstStepFilter(step))
-                .GroupBy(step => step.Describe()).Select(g => g.Key)
-                .Where(key => mainLine == null || key != mainLine.Steps[0].Describe())
+                .Select(CandidateKey).Distinct()
+                .Where(key => mainLine == null || key != CandidateKey(mainLine.Steps[0]))
                 .ToList();
             var small = ctx.With(budgetPerPlay, searchLocked: false);
             foreach (string key in firsts)
             {
-                var r = Plan(root, small, step => step.Describe() == key && (firstStepFilter == null || firstStepFilter(step)));
+                var r = Plan(root, small, step => CandidateKey(step) == key && (firstStepFilter == null || firstStepFilter(step)));
                 var line = LineOf(r);
                 if (line != null)
                     lines.Add(line);
             }
-            return lines.OrderByDescending(l => l.Value).Take(count).ToList();
+            var ranked = lines.OrderByDescending(l => l.Value).ToList();
+            var shortlist = ranked.Take(count).ToList();
+            if (!backRow || !ranked.Any(l => l.Steps[0].Kind == StepKind.ProblemIgnition))
+                return shortlist;
+
+            // A clean payoff can favor several discards for Problem over any other play.
+            // Still compare the other play before committing to the activation.
+            shortlist.AddRange(ranked.Skip(count).Where(l => l.Steps[0].Kind == StepKind.ProblemIgnition));
+            if (shortlist.All(l => l.Steps[0].Kind == StepKind.ProblemIgnition) &&
+                ranked.FirstOrDefault(l => l.Steps[0].Kind != StepKind.ProblemIgnition) is { } alternative)
+                shortlist.Add(alternative);
+            return shortlist;
         }
 
         #region Step tags (robust planning)
@@ -397,6 +460,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 tags |= StepTags.DeckSearch;
             if (before.Extra.Any(pair => after.Ex(pair.Key) < pair.Value) && after.Mons.Count > before.Mons.Count)
                 tags |= StepTags.ExtraSummon;
+            if (step.ReplacementDraw) tags |= StepTags.DeckSearch;
             if (step.Kind == StepKind.TrapTune)
                 tags |= StepTags.Draw;
             if (step.Kind == StepKind.NormalSummon)
@@ -441,7 +505,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             // Tribute costs: the monster is gone even when the effect is negated.
             if (step.Kind is StepKind.CheckkerTribute or StepKind.PathfinderTribute)
             {
-                var tributed = n.Mons.FirstOrDefault(m => m.Id == step.Card && !m.Negated);
+                var tributed = n.Mons.FirstOrDefault(m => m.Id == step.Card && m.CanUseEffect);
                 if (tributed != null)
                 {
                     n.Mons.Remove(tributed);
@@ -456,12 +520,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         #region Successors
 
-        private static IEnumerable<Sim> Expand(Sim s, PlanContext ctx)
+        internal static IEnumerable<Sim> Expand(Sim s, PlanContext ctx, bool allProblemDiscards = false)
         {
             if (!ctx.OpponentTurn)
             {
                 foreach (var x in ActivateField(s)) yield return x;
-                foreach (var x in ProblemIgnition(s)) yield return x;
+                foreach (var x in ProblemIgnition(s, allProblemDiscards)) yield return x;
                 foreach (var x in StrategyScoreAct(s)) yield return x;
                 foreach (var x in OppositionAct(s, ctx)) yield return x;
                 foreach (var x in BrilliantMoveAct(s)) yield return x;
@@ -517,12 +581,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
         }
 
-        private static IEnumerable<Sim> ProblemIgnition(Sim s)
+        private static IEnumerable<Sim> ProblemIgnition(Sim s, bool allDiscards)
         {
             if (s.Field != Problem || s.Used.Contains("P_IGN") || s.Ex(Enlisted) <= 0 || s.FreeMmz <= 0 || s.FreeSt <= 0)
                 yield break;
 
-            foreach (int discard in DiscardChoices(s).Take(2))
+            var discards = DiscardChoices(s);
+            foreach (int discard in allDiscards ? discards : discards.Take(2))
             {
                 var probe = s.Clone();
                 probe.TakeExtra(Enlisted);
@@ -547,16 +612,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (!s.InHand(StrategyScore) || s.Used.Contains("SS1") || s.FreeSt <= 0 || s.SearchLocked)
                 yield break;
 
-            foreach (int target in SearchSpellTrapChoices(s, except: StrategyScore))
+            foreach (int target in SearchSpellTrapChoices(s, except: StrategyScore).Take(s.SearchReplacement ? 1 : int.MaxValue))
             {
                 var n = Begin(s, StepKind.StrategyScore, StrategyScore);
                 n.Used.Add("SS1");
                 n.Used.Add("LDLOCK"); // rest of the turn: only LIGHT/DARK Synchros from the Extra Deck
                 n.Hand.Remove(StrategyScore);
                 n.ToGrave(StrategyScore);
-                n.TakeDeck(target);
-                n.Hand.Add(target);
-                Cur(n).Searches.Add(target);
+                n.ResolveSearch(target);
                 yield return n;
             }
         }
@@ -564,7 +627,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private static IEnumerable<Sim> OppositionAct(Sim s, PlanContext ctx)
         {
             // "You cannot Special Summon from the Extra Deck the turn you activate this card, except LIGHT or DARK Synchro Monsters."
-            if (!s.InHand(Opposition) || s.Used.Contains("OPP") || s.Used.Contains("NONLD") || s.FreeSt < 2 || s.OppFreeMmz <= 0)
+            if (!s.InHand(Opposition) || s.Used.Contains("OPP") || s.Used.Contains("NONLD") || s.FreeSt < 2 || s.OppFreeZones.Count == 0)
                 yield break;
 
             var pool = Pieces.Where(id => s.Ex(id) > 0 && !s.Placed.Contains(id)).ToList();
@@ -590,6 +653,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     {
                         n.SenOnOpp = true;
                         n.SenColumn = landed;
+                        n.SenInEmz = false;
                     }
                     else
                     {
@@ -774,16 +838,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (!s.InGrave(Disturbance) || s.Used.Contains("DIST2") || s.SearchLocked)
                 yield break;
 
-            foreach (int target in SearchSpellTrapChoices(s, except: Disturbance).Take(3))
+            foreach (int target in SearchSpellTrapChoices(s, except: Disturbance).Take(s.SearchReplacement ? 1 : 3))
             {
                 var n = Begin(s, StepKind.DisturbanceGy, Disturbance);
                 n.Used.Add("DIST2");
                 n.Grave.Remove(Disturbance);
                 n.Banished.Add(Disturbance);
                 n.LeaveGrave();
-                n.TakeDeck(target);
-                n.Hand.Add(target);
-                Cur(n).Searches.Add(target);
+                n.ResolveSearch(target);
                 yield return n;
             }
         }
@@ -817,14 +879,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (!s.InHand(Terraforming) || s.FreeSt <= 0 || s.SearchLocked)
                 yield break;
 
-            foreach (int field in FieldSpells.Where(id => s.Dk(id) > 0))
+            foreach (int field in FieldSpells.Where(id => s.Dk(id) > 0).Take(s.SearchReplacement ? 1 : int.MaxValue))
             {
                 var n = Begin(s, StepKind.Terraforming, Terraforming);
                 n.Hand.Remove(Terraforming);
                 n.ToGrave(Terraforming);
-                n.TakeDeck(field);
-                n.Hand.Add(field);
-                Cur(n).Searches.Add(field);
+                n.ResolveSearch(field);
                 yield return n;
             }
         }
@@ -847,13 +907,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private static IEnumerable<Sim> SynchroSummons(Sim s, PlanContext ctx)
         {
-            var tuners = s.Mons.Where(m => m.Id == Enlisted).ToList();
+            var tuners = s.Mons.Where(m => m.Id == Enlisted && !m.FaceDown).ToList();
             if (tuners.Count == 0)
                 return Array.Empty<Sim>();
 
             var results = new List<Sim>();
             var tuner = tuners.OrderByDescending(m => m.Temp).First(); // use the temporary one first
-            foreach (var other in s.Mons.Where(m => m != tuner).GroupBy(m => (m.Id, m.Temp)).Select(g => g.First()))
+            foreach (var other in s.Mons.Where(m => m != tuner && !m.FaceDown).GroupBy(m => (m.Id, m.Temp)).Select(g => g.First()))
             {
                 int level = 2 + Level(other.Id);
                 foreach (int target in new[] { BlackWingedAssaultDragon, Hyperion, ChaosAngel, CrystronPhoenix, Shatranga, Seneschal, Kusanagi, Legatia })
@@ -867,10 +927,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                         continue;
 
                     var n = Begin(s, StepKind.Synchro, target);
-                    int ti = n.Mons.FindIndex(m => m.Id == tuner.Id && m.Temp == tuner.Temp);
+                    int ti = n.Mons.FindIndex(m => m.Id == tuner.Id && m.Temp == tuner.Temp && !m.FaceDown);
                     var t = n.Mons[ti];
                     n.Mons.RemoveAt(ti);
-                    int oi = n.Mons.FindIndex(m => m.Id == other.Id && m.Temp == other.Temp);
+                    int oi = n.Mons.FindIndex(m => m.Id == other.Id && m.Temp == other.Temp && !m.FaceDown);
                     var o = n.Mons[oi];
                     n.Mons.RemoveAt(oi);
                     foreach (var mat in new[] { t, o })
@@ -932,10 +992,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         /// Castellan (adjacent column monster or S/T two columns away), Bastion (its own column),
         /// Destrier (a monster in another column), Shatranga (any monster).
         /// </summary>
-        private static IEnumerable<Sim> MonsterEffects(Sim s, PlanContext ctx)
+        private static IEnumerable<Sim> MonsterEffects(Sim s, PlanContext ctx, SimMonster? only = null)
         {
             bool senTarget = s.SenOnOpp && ctx.Matchup != Matchup.SkyStriker;
-            foreach (var m in s.Mons.Where(m => !m.Negated).GroupBy(m => m.Id).Select(g => g.First()).ToList())
+            var monsters = s.Mons.Where(m => m.CanUseEffect && (only == null || m == only));
+            foreach (var m in monsters.GroupBy(m => m.Id).Select(g => g.First()))
             {
                 string key = "EFF_" + m.Id;
                 if (s.Used.Contains(key) || m.Seq < 0)
@@ -960,7 +1021,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     Destrier => s.SenColumn != col,
                     _ => true
                 };
-                bool any = s.Opp.Any(o => o.Value > 0 && hits(o)) || senHit;
+                bool any = s.Opp.Any(o => o.Banishable && hits(o)) || senHit;
                 if (!any)
                     continue;
 
@@ -972,8 +1033,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                         var n = Begin(s, StepKind.MonsterEffect, Enlisted);
                         n.Used.Add(key);
                         n.Used.Add("ENL_T");
-                        RemoveBest(n, hits, senHit, weight: 1.0);
-                        n.Mons.Remove(n.Mons.First(x => x.Id == Enlisted && !x.Negated));
+                        RemoveBest(n, o => o.Banishable && hits(o), senHit, weight: 1.0);
+                        n.Mons.Remove(n.Mons.First(x => x.Id == Enlisted && x.Seq == m.Seq));
                         n.ReturnExtra(Enlisted);
                         n.TakeExtra(summon);
                         n.PlaceMonster(new SimMonster { Id = summon });
@@ -985,9 +1046,23 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
                 var e = Begin(s, StepKind.MonsterEffect, m.Id);
                 e.Used.Add(key);
-                RemoveBest(e, hits, senHit, weight: m.Id is Castellan or Bastion ? 0.9 : 1.0);
+                RemoveBest(e, o => o.Banishable && hits(o), senHit, weight: m.Id is Castellan or Bastion ? 0.9 : 1.0);
                 yield return e;
             }
+        }
+
+        public static double FlipEffectGain(Sim root, PlanContext ctx, int zone, int attack)
+        {
+            var flipped = root.Clone();
+            var body = flipped.Mons.FirstOrDefault(monster => monster.Seq == zone && monster.FaceDown);
+            if (body == null) return 0;
+            body.FaceDown = false;
+            body.Defense = null;
+            body.LiveAttack = attack;
+            double stop = Evaluate(flipped, ctx);
+            double gain = MonsterEffects(flipped, ctx, body)
+                .Select(state => Evaluate(state, ctx) - stop).DefaultIfEmpty().Max();
+            return gain > ContinueMargin ? gain : 0;
         }
 
         #region Genesys engine: Checkker / Planet Pathfinder, Traptantalizing Tune, Doomed Dragon, Typhoon
@@ -1017,12 +1092,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private static IEnumerable<Sim> CheckkerTributeAct(Sim s)
         {
-            var checkker = s.Mons.FirstOrDefault(m => m.Id == Checkker && !m.Negated);
+            var checkker = s.Mons.FirstOrDefault(m => m.Id == Checkker && m.CanUseEffect);
             if (checkker == null || s.Used.Contains("CHK1") || s.Dk(PlanetPathfinder) <= 0)
                 yield break;
             var n = Begin(s, StepKind.CheckkerTribute, Checkker);
             n.Used.Add("CHK1");
-            n.Mons.Remove(n.Mons.First(m => m.Id == Checkker && !m.Negated));
+            n.Mons.Remove(n.Mons.First(m => m.Id == Checkker && m.CanUseEffect));
             n.ToGrave(Checkker);
             n.TakeDeck(PlanetPathfinder);
             n.PlaceMonster(new SimMonster { Id = PlanetPathfinder });
@@ -1032,18 +1107,16 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private static IEnumerable<Sim> PathfinderTributeAct(Sim s)
         {
-            var pathfinder = s.Mons.FirstOrDefault(m => m.Id == PlanetPathfinder && !m.Negated);
+            var pathfinder = s.Mons.FirstOrDefault(m => m.Id == PlanetPathfinder && m.CanUseEffect);
             if (pathfinder == null || s.Used.Contains("PF") || s.SearchLocked)
                 yield break;
-            foreach (int field in FieldSpells.Where(id => s.Dk(id) > 0))
+            foreach (int field in FieldSpells.Where(id => s.Dk(id) > 0).Take(s.SearchReplacement ? 1 : int.MaxValue))
             {
                 var n = Begin(s, StepKind.PathfinderTribute, PlanetPathfinder);
                 n.Used.Add("PF");
-                n.Mons.Remove(n.Mons.First(m => m.Id == PlanetPathfinder && !m.Negated));
+                n.Mons.Remove(n.Mons.First(m => m.Id == PlanetPathfinder && m.CanUseEffect));
                 n.ToGrave(PlanetPathfinder);
-                n.TakeDeck(field);
-                n.Hand.Add(field);
-                Cur(n).Searches.Add(field);
+                n.ResolveSearch(field);
                 yield return n;
             }
         }
@@ -1147,7 +1220,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
 
             // A: their best monster goes to their S/T Zone (no effects there; frees nothing for them).
-            if (baseNode.Opp.Any(o => o.Monster && o.FaceUp && o.Value > 0))
+            if (baseNode.Opp.Any(o => o.Monster && o.FaceUp && !o.Unaffected && o.Value > 0))
             {
                 var a = baseNode.Clone();
                 a.Used.Add("EFF_" + DoomedDragon);
@@ -1156,13 +1229,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
 
             // B: one of our Angelechy monsters becomes a piece again, with its "placed" trigger.
-            foreach (var m in baseNode.Mons.Where(m => IsPiece(m.Id) && !m.Temp).GroupBy(m => m.Id).Select(g => g.First()).ToList())
+            foreach (var m in baseNode.Mons.Where(m => IsPiece(m.Id) && !m.Temp && !m.FaceDown).GroupBy(m => m.Id).Select(g => g.First()).ToList())
             {
                 if (baseNode.FreeSt <= 0)
                     break;
                 var b = baseNode.Clone();
                 b.Used.Add("EFF_" + DoomedDragon);
-                b.Mons.Remove(b.Mons.First(x => x.Id == m.Id && !x.Temp));
+                b.Mons.Remove(b.Mons.First(x => x.Id == m.Id && x.Seq == m.Seq));
                 Cur(b).Return = m.Id;
                 foreach (var r in ResolvePlace(b, m.Id, fromExtra: false))
                     yield return r;
@@ -1229,9 +1302,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (count <= 0)
                 yield break;
             bool wipe = count >= 5;
-            if (!wipe && !s.Opp.Any(o => o.Value > 0))
+            if (!wipe && !s.Opp.Any(o => !o.Unaffected && o.Value > 0))
                 yield break;
-            if (wipe && s.Opp.Count == 0 && !s.SenOnOpp)
+            if (wipe && !s.Opp.Any(o => !o.Unaffected) && !s.SenOnOpp)
                 yield break;
 
             var n = Begin(s, StepKind.VerdictActivate, Verdict);
@@ -1240,15 +1313,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             n.ToGrave(Verdict);
             if (wipe)
             {
-                n.Bonus += n.Opp.Where(o => o.Value > 0).Sum(o => o.Value) * 1.1;
-                n.Opp.Clear();
-                if (n.SenOnOpp) { n.SenOnOpp = false; n.ReturnExtra(Seneschal); }
+                n.Bonus += n.Opp.Where(o => !o.Unaffected && o.Value > 0).Sum(o => o.Value) * 1.1;
+                n.Opp.RemoveAll(o => !o.Unaffected);
+                if (n.SenOnOpp) ReturnOppSeneschal(n);
                 n.OppGifts = 0;
-                n.OppFreeMmz = 5;
+                n.OppFreeZones = Enumerable.Range(0, 5).Where(i => !n.Opp.Any(o => o.Monster && !o.Emz && o.Column == 4 - i)).ToList();
             }
             else
             {
-                var best = n.Opp.Where(o => o.Value > 0).OrderByDescending(o => o.Value).First();
+                var best = n.Opp.Where(o => !o.Unaffected && o.Value > 0).OrderByDescending(o => o.Value).First();
                 n.Bonus += best.Value * 0.55;
                 best.Value *= 0.3;
             }
@@ -1260,7 +1333,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             var set = s.Sets.FirstOrDefault(x => x.Id == Disturbance && x.Ready);
             if (set == null || s.Used.Contains("DIST1"))
                 yield break;
-            var enlisted = s.Mons.FirstOrDefault(m => m.Id == Enlisted && !m.Negated);
+            var enlisted = s.Mons.FirstOrDefault(m => m.Id == Enlisted && m.CanUseEffect);
             if (enlisted == null || s.Used.Contains("ENL_T"))
                 yield break;
 
@@ -1272,7 +1345,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 n.Used.Add("ENL_T");
                 n.Sets.Remove(n.Sets.First(x => x.Id == Disturbance && x.Ready));
                 n.ToGrave(Disturbance);
-                n.Mons.Remove(n.Mons.First(m => m.Id == Enlisted && !m.Negated));
+                n.Mons.Remove(n.Mons.First(m => m.Id == Enlisted && m.CanUseEffect));
                 n.ReturnExtra(Enlisted);
                 if (n.FreeMmz > 0)
                 {
@@ -1281,7 +1354,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     Cur(n).Summons.Add(summon);
                 }
                 // Negation of adjacent cards: unknown columns, count it as a partial answer.
-                var best = n.Opp.Where(o => o.Value > 0).OrderByDescending(o => o.Value).FirstOrDefault();
+                var best = n.Opp.Where(o => !o.Unaffected && o.Value > 0).OrderByDescending(o => o.Value).FirstOrDefault();
                 if (best != null) { n.Bonus += best.Value * 0.3; best.Value *= 0.6; }
                 yield return n;
             }
@@ -1323,14 +1396,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     }
                     if (options.Count == 0)
                         break;
-                    foreach (var option in options.Take(3))
+                    foreach (var option in options.Take(s.SearchReplacement ? 1 : 3))
                     {
                         var n = s.Clone();
                         n.Used.Add("SHAT_T");
-                        if (option.FromGrave) { n.Grave.Remove(option.Id); n.LeaveGrave(); }
-                        else n.TakeDeck(option.Id);
-                        n.Hand.Add(option.Id);
-                        Cur(n).Searches.Add(option.Id);
+                        n.ResolveSearch(option.Id, option.FromGrave);
                         yield return n;
                     }
                     yield break;
@@ -1362,13 +1432,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     var options = SearchSpellChoices(s).ToList();
                     if (options.Count == 0)
                         break;
-                    foreach (int target in options.Take(3))
+                    foreach (int target in options.Take(s.SearchReplacement ? 1 : 3))
                     {
                         var n = s.Clone();
                         n.Used.Add("DEST_T");
-                        n.TakeDeck(target);
-                        n.Hand.Add(target);
-                        Cur(n).Searches.Add(target);
+                        n.ResolveSearch(target);
                         yield return n;
                     }
                     yield break;
@@ -1474,7 +1542,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private static IEnumerable<int> BodyChoices(Sim s, bool includeEnlisted = true)
         {
             var order = new List<int>();
-            bool tunerOnField = s.Mons.Any(m => m.Id == Enlisted);
+            bool tunerOnField = s.Mons.Any(m => m.Id == Enlisted && !m.FaceDown);
             if (includeEnlisted && !tunerOnField && s.Ex(Enlisted) > 0) order.Add(Enlisted);
             foreach (int id in new[] { Shatranga, Castellan, Bastion, Destrier })
                 if (s.Ex(id) > 0) order.Add(id);
@@ -1496,11 +1564,14 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         /// <summary>"Send 1 Angelechy card from your hand or face-up field to the GY" (Verdict GY, Brilliant Move GY).</summary>
         private static IEnumerable<Cost> CostChoices(Sim s)
         {
+            if (s.BanishInstead) return Array.Empty<Cost>();
             var list = new List<(Cost Cost, double Loss)>();
             if (s.Field == Problem) list.Add((new Cost(Problem, "field"), s.Used.Contains("P_IGN") ? 0.2 : 2.5));
             if (s.Field == EndgameProblem) list.Add((new Cost(EndgameProblem, "field"), 2.5));
-            foreach (var m in s.Mons.Where(m => IsPiece(m.Id)).GroupBy(m => (m.Id, m.Temp)).Select(g => g.First()))
-                list.Add((new Cost(m.Id, m.Temp ? "temp" : "monster"), m.Temp ? 0.4 : m.Id == Enlisted ? 1.2 : 1.5));
+            // Seneschal's temporary bodies return to the Extra Deck. They cannot pay
+            // Brilliant Move's GY cost or satisfy Verdict's "send ... then place".
+            foreach (var m in s.Mons.Where(m => IsPiece(m.Id) && !m.FaceDown && !m.Temp && m.Id != Seneschal).DistinctBy(m => m.Id))
+                list.Add((new Cost(m.Id, "monster"), m.Id == Enlisted ? 1.2 : 1.5));
             foreach (int id in s.Hand.Where(IsAngelechySpellTrap).Distinct())
                 list.Add((new Cost(id, "hand"), id switch { Problem => s.Field == Problem ? 0.6 : 1.8, Opposition => s.Used.Contains("OPP") ? 0.5 : 2.5, StrategyScore => s.Used.Contains("SS1") ? 0.5 : 2.0, _ => 1.2 }));
             foreach (int id in s.Placed.Distinct())
@@ -1516,12 +1587,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     s.Field = 0;
                     s.ToGrave(cost.Id);
                     break;
-                case "temp":
-                    s.Mons.Remove(s.Mons.First(m => m.Id == cost.Id && m.Temp));
-                    s.ReturnExtra(cost.Id);
-                    break;
                 case "monster":
-                    s.Mons.Remove(s.Mons.First(m => m.Id == cost.Id && !m.Temp));
+                    s.Mons.Remove(s.Mons.First(m => m.Id == cost.Id && !m.Temp && !m.FaceDown));
                     s.ToGrave(cost.Id);
                     break;
                 case "hand":
@@ -1540,22 +1607,31 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private static void RemoveBest(Sim s, Func<OppTarget, bool> allowed, bool seneschalAllowed, double weight)
         {
-            var best = s.Opp.Where(o => o.Value > 0 && allowed(o)).OrderByDescending(o => o.Value).FirstOrDefault();
+            var best = s.Opp.Where(o => !o.Unaffected && o.Value > 0 && allowed(o)).OrderByDescending(o => o.Value).FirstOrDefault();
             if (best != null)
             {
                 s.Bonus += best.Value * weight;
                 s.Opp.Remove(best);
-                if (best.Monster) s.OppFreeMmz = Math.Min(5, s.OppFreeMmz + 1);
+                if (best.Monster && !best.Emz)
+                    s.ReleaseOppZone(best.Column);
                 return;
             }
             if (s.SenOnOpp && seneschalAllowed)
             {
                 // Removing our own Seneschal from their field: it returns to our Extra Deck.
-                s.SenOnOpp = false;
-                s.ReturnExtra(Seneschal);
-                s.OppFreeMmz = Math.Min(5, s.OppFreeMmz + 1);
+                ReturnOppSeneschal(s);
                 s.Bonus += 1.0;
             }
+        }
+
+        private static void ReturnOppSeneschal(Sim s)
+        {
+            if (!s.SenInEmz)
+                s.ReleaseOppZone(s.SenColumn);
+            s.SenOnOpp = false;
+            s.SenColumn = -1;
+            s.SenInEmz = false;
+            s.ReturnExtra(Seneschal);
         }
 
         #endregion
@@ -1594,7 +1670,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             // Monsters.
             foreach (var m in s.Mons)
             {
-                if (m.Temp) { v += 0.3; continue; }
+                // Temporary bodies still count for combat, but cannot fuel either GY send.
+                if (m.Temp) { v += 0.15; continue; }
+                if (m.FaceDown) { v += 0.3; continue; }
                 v += m.Id switch
                 {
                     BlackWingedAssaultDragon => 3.0,
@@ -1661,6 +1739,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 }
                 v += s.Draws * (1.0 + Math.Min(1.0, hits / (double)Math.Max(1, s.Deck.Values.Sum())));
             }
+            v -= s.NonDrawAdds * ctx.AddPenalty;
             v -= s.GyMoves * ctx.ExosisterGyPenalty;
             v -= 0.03 * s.Steps.Count;
 
@@ -1678,13 +1757,21 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     }
                 int risk = Planning.DefensiveSimulator.Incoming(threats.Select(o => o.Threat), defenders);
                 v -= risk >= ctx.MyLp ? 25 : risk * 0.0006;
+                // A plausible extension matters less than a lethal board already in play.
+                if (!ctx.OpponentTurn && ctx.OppHandCount >= 0 && risk >= ctx.MyLp / 2.0 && risk < ctx.MyLp)
+                {
+                    int extra = AngelechyBotBrain.ExtraAttackers(s.OppFreeZones.Count, ctx.OppHandCount + 1, threats.Count);
+                    var followUp = Enumerable.Repeat(new Planning.DefensiveSimulator.Threat(AngelechyBotBrain.FollowUpAttack), extra);
+                    if (Planning.DefensiveSimulator.Incoming(threats.Select(o => o.Threat).Concat(followUp), defenders) >= ctx.MyLp)
+                        v -= 3;
+                }
             }
 
             // Lethal check after the Main Phase (going second / later turns).
             if (ctx.CanAttackAfter && !ctx.OpponentTurn)
             {
                 int blockers = s.Opp.Count(o => o.Monster) + (s.SenOnOpp ? 1 : 0);
-                int damage = s.Mons.Where(m => m.Defense == null).Sum(m => (m.LiveAttack ?? AngelechyCardId.Attack(m.Id)) + m.BonusAtk);
+                int damage = s.Mons.Where(m => !m.FaceDown && m.Defense == null).Sum(m => (m.LiveAttack ?? AngelechyCardId.Attack(m.Id)) + m.BonusAtk);
                 if (blockers == 0 && damage >= ctx.OppLp)
                     v += 40;
                 else if (blockers == 0)
@@ -1703,7 +1790,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 Verdict => verdictCount >= 5 ? 5.0 : verdictCount >= 1 ? 2.8 : 1.0,
                 OpeningToE4 => s.Ex(Enlisted) + s.Ex(Castellan) + s.Ex(Destrier) > 0 &&
                     (s.Dk(Problem) + s.Dk(EndgameProblem) > 0 || s.InGrave(Problem) || s.InGrave(EndgameProblem) || s.InHand(Problem) || s.InHand(EndgameProblem) || s.Field != 0) ? 2.6 : 0.6,
-                Disturbance => s.Mons.Any(m => m.Id == Enlisted && !m.Negated) ? 1.8 : 0.6,
+                Disturbance => s.Mons.Any(m => m.Id == Enlisted && m.CanUseEffect) ? 1.8 : 0.6,
+                ForbiddenChalice => 1.7,
                 DominusPurge or DominusImpulse => 1.5,
                 Typhoon => 1.3,
                 _ => 0
@@ -1713,6 +1801,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         public static double HandValue(Sim s, int id, PlanContext ctx) => id switch
         {
             AshBlossom => 2.2,
+            ForbiddenChalice => 1.2,
             EffectVeiler => 2.0,
             GhostOgre => 1.9,
             GhostMourner => 1.7,

@@ -76,6 +76,8 @@ During the opponent’s Battle Phase, the five advanced bots estimate damage fro
 
 In a decision log, `[DEFEND]` marks an attempt to reduce damage and `[EVADE]` marks an attempt to move a targeted card out of harm’s way. Each `[DECLINED]` entry records one option skipped at one Omega prompt. The same card can appear several times in a turn.
 
+Angelechy and Angelechy Genesys use `[RISK]` to compare damage from visible monsters with a scenario that adds up to two 1,800 ATK attackers, depending on available zones and hand size. This estimate helps decide whether to set a blocker. `[SEARCH]` explains when a search may give the opponent a draw or become a draw itself. `[REMOVAL]` records a failed banish attempt so another monster can choose a different target.
+
 ## Request a new bot
 
 I accept requests for new bots. Open a GitHub issue with the deck or archetype you want to play against and the format you play. If you have a decklist, include a YDKE code, an Omega code, or a link. You can also mention any combos or interactions you'd like the bot to handle. [Request a new bot](https://github.com/diogozmm/ygo-omega-bots/issues/new?template=bot-request.md)

@@ -15,6 +15,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         {
             OwnTrigger,     // our own trigger (placement, revive, draw...)
             Interruption,   // answers an opponent activation
+            Defense,        // proactive response to the Battle Phase
             Engine,         // our quick engine plays (e4, Verdict GY, Disturbance GY)
             Ignore
         }
@@ -108,7 +109,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     return Make(OptionKind.Interruption, 2.2, "Ghost Mourner");
                 case DrollAndLockBird:
                     return Make(OptionKind.Interruption, 2.5, "Droll & Lock Bird");
-                case EffectVeiler:
+                case ForbiddenChalice when inHand || onSpellZone:
+                    return Make(OptionKind.Interruption, 1.5, Name(id));
+                case EffectVeiler when inHand && !_lockLightEarthWind && IsOpponentTurn(header) &&
+                    (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.Main2:
                     return Make(OptionKind.Interruption, 2.3, "Effect Veiler");
                 case DominusPurge:
                     // From hand: no DARK/WATER/FIRE monster effects for the Duel (Ash Blossom, Seneschal, BWAD, Kusanagi, Chaos Angel).
@@ -123,6 +127,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     return Make(OptionKind.Interruption, 2.1, "PSY-Framegear Delta (negate + destroy their Spell)");
                 case Typhoon:
                     return Make(OptionKind.Interruption, 1.6, inHand ? "Typhoon from hand" : "Typhoon");
+                case DominusSpark when inHand || onSpellZone:
+                case BookOfEclipse when onSpellZone:
+                    return Make(OptionKind.Defense, 0, Name(id));
                 case Hyperion when onMonsterZone:
                     return Make(OptionKind.Interruption, 1.2, "Masterflare Hyperion (banish a Fairy, banish 1 card)");
                 case BlackWingedAssaultDragon when onMonsterZone:
@@ -148,14 +155,18 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             {
                 var defense = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
                 var wipe = options.FirstOrDefault(o => o.Kind == OptionKind.Interruption && o.Card.IsCode(Verdict));
-                if (defense.Lethal && wipe != null && view.AngelechyMonsterCardsOnField >= 5 && !_used.Contains("VER1"))
+                if (defense.Lethal && wipe != null && view.AngelechyMonsterCardsOnField >= 5 && !_used.Contains("VER1") &&
+                    defense.Attackers.Any(c => !AngelechyInteraction.Unaffected(c)))
                 {
                     _respondingWith = Verdict;
                     _used.Add("VER1");
                     _responsesThisTurn++;
-                    Log(header, "DEFEND", $"Verdict: banish their board against {defense.Damage} incoming.");
+                    Log(header, "DEFEND", $"Verdict: banish affected attackers against {defense.Damage} incoming.");
                     return wipe.Index;
                 }
+                int survival = DefendWithSparkOrEclipse(options, defense, view, header);
+                if (survival >= 0)
+                    return survival;
             }
             var phase = (DuelPhase)header.CurrentPhase;
 
@@ -168,9 +179,21 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     return pick;
             }
 
+            var veiler = interruptions.FirstOrDefault(o => o.Card.IsCode(EffectVeiler));
+            if (veiler != null && !options.Any(o => o.Card.IsCode(EndgameProblem) && o.Description == Key(EndgameProblem, 4)))
+            {
+                int pick = VeilerResponse(veiler, view, header, phase);
+                if (pick >= 0) return pick;
+            }
+
             // Endgame 4+ banish and other "when they Special Summon" triggers come without an opponent chain.
+            bool OnlyImmuneSummons()
+            {
+                var fresh = _newOppCards.Where(c => At(c, CardLocation.MonsterZone) && c.IsFaceup()).ToList();
+                return fresh.Count > 0 && fresh.All(AngelechyInteraction.Unaffected);
+            }
             var endgameBanish = options.FirstOrDefault(option => option.Card.IsCode(EndgameProblem) && option.Description == Key(EndgameProblem, 4));
-            if (endgameBanish != null)
+            if (endgameBanish != null && !OnlyImmuneSummons())
             {
                 _used.Add("EG4");
                 Log(header, "RESPOND", "Endgame Problem 4+: banishing the monster they just Special Summoned.");
@@ -180,7 +203,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (mourner != null && !_used.Contains("MOURNER"))
             {
                 // Also on our own turn: it is the answer we counted on when forcing an Exosister transformation.
-                var summoned = _newOppCards.Where(card => At(card, CardLocation.MonsterZone) && card.IsFaceup()).OrderByDescending(card => ThreatOf(card, view)).FirstOrDefault();
+                var summoned = _newOppCards.Where(card => At(card, CardLocation.MonsterZone) && card.IsFaceup() && !AngelechyInteraction.Unaffected(card)).OrderByDescending(card => ThreatOf(card, view)).FirstOrDefault();
                 double threat = summoned.ID > 0 ? ThreatOf(summoned, view) + MatchupSummonBonus(summoned, view) : 0;
                 if (threat >= (opponentTurn ? 6.0 : 6.5))
                 {
@@ -204,6 +227,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 if (mainPhase && engineStillToCome && comboDeck)
                 {
                     _responsesThisTurn++;
+                    _searchLocked = true; // Droll applies to both players.
                     Log(header, "RESPOND", $"Droll & Lock Bird after their first search: {view.OppHandCount} cards in hand in Main Phase 1, every further search this turn is shut off.");
                     return droll.Index;
                 }
@@ -236,12 +260,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         #region Interruptions
 
+        private string ActivationKey(DynamicCard source, BotStateHeader header) =>
+            $"{source.ID}:{source.CurrentCoordinates.Location}:{source.CurrentCoordinates.Sequence}:{header.CurrentTurn}:{_tracker.ResponseWindow}";
+
         private int DecideInterruption(List<ChainOption> interruptions, View view, BotStateHeader header)
         {
             var activator = Planning.ChainResolution.Identify(FindActivator(view), interruptions.Select(o => o.Card),
                 view.OppMonsters, view.OppSpells);
             string activatorName = activator.ID > 0 ? Describe(activator) : "an unidentified activation";
-            string activationKey = $"{activator.ID}:{activator.CurrentCoordinates.Location}:{activator.CurrentCoordinates.Sequence}:{header.CurrentTurn}:{_tracker.ResponseWindow}";
+            string activationKey = ActivationKey(activator, header);
             if (_answeredActivations.Contains(activationKey) || activator.ID > 0 && activator.Negator.Location != 0)
             {
                 Log(header, "PASS", $"{activatorName} is already being answered on this chain.");
@@ -278,14 +305,19 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 threshold = Math.Min(threshold, threat - best.Option.Cost);
                 thresholdWhy += ", targeted interruption";
             }
+            // A confirmed monster effect is a useful trade when we have no engine.
+            if (best.Option.Card.IsCode(ForbiddenChalice) && !HasEngineBoard(view) && threat >= 4.5)
+                threshold = Math.Min(threshold, 3);
             if (threat - best.Option.Cost >= threshold)
             {
                 _answeredActivations.Add(activationKey);
                 _responsesThisTurn++;
                 _respondingWith = best.Option.Card.ID;
+                if (_respondingWith == EffectVeiler) _veiled.Add(VeilerKey(activator));
+                if (best.Option.Card.IsCode(DrollAndLockBird)) _searchLocked = true;
                 if (best.Option.Card.IsCode(GhostMourner))
                 {
-                    var summoned = _newOppCards.Where(card => At(card, CardLocation.MonsterZone) && card.IsFaceup()).OrderByDescending(card => ThreatOf(card, view)).FirstOrDefault();
+                    var summoned = _newOppCards.Where(card => At(card, CardLocation.MonsterZone) && card.IsFaceup() && !AngelechyInteraction.Unaffected(card)).OrderByDescending(card => ThreatOf(card, view)).FirstOrDefault();
                     if (summoned.ID > 0)
                     {
                         activatorName = $"{Describe(summoned)} (Special Summoned by {activatorName})";
@@ -412,12 +444,27 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             bool activatorOnFieldFaceUp = activator.ID > 0 && activator.IsFaceup() && (At(activator, CardLocation.MonsterZone) || OnSpellZone(activator));
             bool activatorIsFieldMonster = activatorOnFieldFaceUp && At(activator, CardLocation.MonsterZone);
 
+            if (AngelechyInteraction.Unaffected(activator) && option.Card.ID is
+                EffectVeiler or ForbiddenChalice or GhostOgre or GhostMourner or Hyperion or Verdict or EndgameProblem or Disturbance)
+                return 0;
+            if (option.Card.ID is GhostMourner or EndgameProblem &&
+                !_newOppCards.Any(c => At(c, CardLocation.MonsterZone) && c.IsFaceup() && !AngelechyInteraction.Unaffected(c)))
+                return 0;
             switch (option.Card.ID)
             {
                 case DrollAndLockBird:
                     return IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase == DuelPhase.Main1 && view.OppHandCount >= 2 ? 0.7 : 0;
+                case ForbiddenChalice:
+                    if (!ChaliceTarget(activator, view.OppMonsters, OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells)))
+                        return 0;
+                    if (IsOpponentTurn(header) && (DuelPhase)header.CurrentPhase is DuelPhase.Main1 or DuelPhase.BattleStart or DuelPhase.BattleStep or DuelPhase.Battle &&
+                        ChaliceGivesLethal(activator, new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender)))
+                        return 0;
+                    return 0.8;
                 case EffectVeiler:
-                    return activatorIsFieldMonster && activator.HasType(CardType.Effect) && !OpponentKnowledge.Untargetable(activator.ID, OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells)) ? 0.7 : 0;
+                    return activatorIsFieldMonster && !_veiled.Contains(VeilerKey(activator)) &&
+                        view.OppMonsters.Any(c => Planning.BattleWindow.Same(c, activator) &&
+                            VeilerLegal(c, OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells))) ? 0.7 : 0;
                 case Verdict:
                     if (view.AngelechyMonsterCardsOnField >= 5)
                         return view.OppField.Sum(card => RemovalValue(card, view)) >= 8 ? 1.5 : 0.4;
@@ -453,13 +500,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             switch (id)
             {
                 case Shatranga:
-                    reason = "add an Angelechy Trap (Deck or GY)";
+                    reason = view.OppMonsters.Any(AngelechyInteraction.ReplacesSearch)
+                        ? "Trap search may become a draw" : "add an Angelechy Trap (Deck or GY)";
                     return 6;
                 case Castellan:
                     reason = "send an Angelechy card from the Deck to the GY";
                     return 6;
                 case Destrier:
-                    reason = _searchLocked ? "Droll: the Spell search would add nothing" : "add an Angelechy Spell";
+                    reason = _searchLocked ? "Droll: the Spell search would add nothing" :
+                        view.OppMonsters.Any(AngelechyInteraction.ReplacesSearch) ? "Spell search may become a draw" : "add an Angelechy Spell";
                     return _searchLocked ? 0 : 6;
                 case Bastion:
                     reason = "place Shatranga from the Extra Deck";
@@ -475,7 +524,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     return 4;
                 case ChaosAngel:
                     reason = "banish 1 card on the field";
-                    return view.OppField.Any() ? 5 : 0;
+                    return view.OppField.Any(c => !AngelechyInteraction.Unaffected(c)) ? 5 : 0;
                 case Seneschal or Enlisted:
                     reason = "mandatory trigger";
                     return 5;
@@ -490,7 +539,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     reason = _intent.Kind == StepKind.DoomedDragon && _intent.Return != 0
                         ? $"place our {Name(_intent.Return)} back as a piece (its placed trigger)"
                         : "move their best face-up monster into their Spell & Trap Zone";
-                    return view.OppMonsters.Any(card => card.IsFaceup()) || view.MyMonsters.Any(card => card.IsFaceup() && IsPiece(card.ID)) ? 6 : 0;
+                    return view.OppMonsters.Any(card => card.IsFaceup() && !AngelechyInteraction.Unaffected(card)) || view.MyMonsters.Any(card => card.IsFaceup() && IsPiece(card.ID)) ? 6 : 0;
             }
             reason = "own effect";
             return 3;

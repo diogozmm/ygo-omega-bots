@@ -160,6 +160,7 @@ namespace BotTest.Game.AI.Brains
         private int _expectedSummons;
         private readonly List<int> _grantedSummons = new();
         private PendingSearch? _pendingSearch;
+        public string? FrustratedSearch { get; private set; }
         private readonly List<InterruptionEvent> _thisTurn = new();
 
         /// <param name="nameOf">Card name for the log.</param>
@@ -197,6 +198,7 @@ namespace BotTest.Game.AI.Brains
             _thisTurn.Clear();
             SearchLocked = false;
             SearchLockReason = null;
+            FrustratedSearch = null;
         }
 
         /// <summary>
@@ -230,13 +232,13 @@ namespace BotTest.Game.AI.Brains
 
         /// <summary>
         /// Our action about to be sent should add a card from the Deck to our hand (directly or through the trigger
-        /// it starts). If it resolves with nothing new in hand and nothing chained by them, searches are locked.
+        /// it starts). Multi-step plans can fail before a search is attempted. Those callers disable lock inference.
         /// </summary>
-        public void ExpectSearch(string label, IReadOnlyList<int> handNow)
+        public void ExpectSearch(string label, IReadOnlyList<int> handNow, bool inferLock = true)
         {
             if (SearchLocked)
                 return;
-            _pendingSearch = new PendingSearch(label, new List<int>(handNow), _thisTurn.Count);
+            _pendingSearch = new PendingSearch(label, new List<int>(handNow), _thisTurn.Count, inferLock);
         }
 
         /// <summary>We were asked to pick a card to add to the hand: the pending search works.</summary>
@@ -258,6 +260,7 @@ namespace BotTest.Game.AI.Brains
                 SearchLockReason = null;
             }
 
+            FrustratedSearch = null;
             if (obs.AtIdle || obs.NewTurn) _responseTarget = null;
             _chain.Observe(obs);
             Shifter.Observe(obs.Turn, obs.OppGrave, obs.OppMonsters);
@@ -293,11 +296,13 @@ namespace BotTest.Game.AI.Brains
             if (SearchLocked)
                 return;
             // Something answered between the search and now: the search was negated, not locked.
-            if (_thisTurn.Count > pending.EventsBefore)
+            if (pending.InferLock && _thisTurn.Count > pending.EventsBefore)
                 return;
             var before = pending.Hand.GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
             bool gained = obs.MyHand.GroupBy(id => id).Any(g => g.Count() > before.GetValueOrDefault(g.Key));
-            if (!gained)
+            if (!gained && !pending.InferLock)
+                FrustratedSearch = pending.Label;
+            else if (!gained)
                 LockSearches($"\"{pending.Label}\" resolved, nothing was chained and nothing new reached our hand");
         }
 
@@ -440,7 +445,7 @@ namespace BotTest.Game.AI.Brains
                     yield return id;
         }
 
-        private sealed record PendingSearch(string Label, List<int> Hand, int EventsBefore);
+        private sealed record PendingSearch(string Label, List<int> Hand, int EventsBefore, bool InferLock);
 
         private sealed class Snapshot
         {

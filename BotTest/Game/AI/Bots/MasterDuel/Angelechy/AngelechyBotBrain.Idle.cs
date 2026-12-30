@@ -12,17 +12,30 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 {
     public sealed partial class AngelechyBotBrain
     {
-        /// <summary>Minimum gain over stopping for the bot to commit another card this turn.</summary>
-        private const double ContinueMargin = 0.15;
-
         private readonly Planning.PositionPlanner _positions = new();
-        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing) =>
-            _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
+        private IdleCmdResponse? PositionAction(IdleCmdData state, View view, BotStateHeader header, bool finishing)
+        {
+            Sim? root = null;
+            PlanContext? ctx = null;
+            double FlipEffectGain(DynamicCard card)
+            {
+                if (!IsPiece(card.ID)) return 0;
+                if (root == null)
+                {
+                    root = BuildSim(view);
+                    ApplyAttributeLocks(root);
+                }
+                ctx ??= BuildContext(view, header, opponentTurn: false);
+                return AngelechyPlanner.FlipEffectGain(root, ctx, card.CurrentCoordinates.Sequence, card.Attack);
+            }
+
+            return _positions.Choose(header, state, view.MyMonsters, view.OppMonsters, view.MyLp, view.OppLp,
                 (a, target) => TradeScore(a, target, view), (card, board) =>
                 board.Any(other => other.IsFaceup() && !card.CurrentCoordinates.Equals(other.CurrentCoordinates) &&
                     (card.IsCode(Enlisted) || other.IsCode(Enlisted)) && view.MyExtra.Any(id => Level(id) > 2 &&
                         Level(id) == Level(card.ID) + Level(other.ID) && Level(card.ID) > 0 && Level(other.ID) > 0)),
-                reason => Log(header, "POSITION", reason), finishing);
+                reason => Log(header, "POSITION", reason), finishing, flipEffectGain: FlipEffectGain);
+        }
 
         public override async Task<IdleCmdResponse> OnIdleCmdAsync(DecisionContext<IdleCmdData> context, CancellationToken ct = default)
         {
@@ -62,6 +75,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (_idleActions == 1)
                 LogTurnStart(view, header);
 
+            if (RemovalAction(state, view, header, false) is { } removal) return removal;
+
             // 1. Pot of Prosperity first: it excavates before the plan is fixed, and its "no draws" only matters for Legatia.
             var pot = PotOfProsperityAction(state, view, header);
             if (pot.HasValue)
@@ -81,9 +96,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     first = robust.Line.Steps[0];
                     lineValue = robust.RobustValue;
                 }
-                if (first == null || lineValue - plan.StopScore <= ContinueMargin * (1 - _tracker.Recovery / 3.0))
+                if (first == null || lineValue - plan.StopScore <= AngelechyPlanner.ContinueMargin * (1 - _tracker.Recovery / 3.0))
                 {
-                    LogStop(plan, view, header);
+                    LogStop(plan, robust, view, header);
                     break;
                 }
 
@@ -120,11 +135,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 if (_attempts[key] == 1) _opponentModel.NotePlay(header.CurrentTurn, first.Tags);
                 _lastStepLabel = first.Describe();
                 MarkStepUsed(first);
-                if (first.Describe().Contains(" add "))
-                    _tracker.ExpectSearch(first.Describe(), view.Hand.Select(card => card.ID).ToList());
+                if (first.ReplacementDraw)
+                    _beforeReplacement = view.Hand.Select(c => c.ID).ToArray();
+                if (first.Searches.Count > 0)
+                    _tracker.ExpectSearch(first.Describe(), view.Hand.Select(card => card.ID).ToList(), inferLock: false);
                 if (first.Kind == StepKind.Typhoon || first.Kind == StepKind.Synchro && first.Card == CrystronPhoenix)
                     _tracker.ExpectOpponentRemoval();
-                Log(header, "PLAN", $"stop {plan.StopScore:0.0} vs line {plan.BestScore:0.0} ({plan.Nodes} nodes): {DescribePlan(plan)}");
+                var steps = robust?.Line.Steps ?? plan.Steps;
+                Log(header, "PLAN", $"stop {plan.StopScore:0.0} vs chosen line {lineValue:0.0} ({plan.Nodes} nodes): " +
+                    string.Join(" -> ", steps.Select(step => step.Describe())));
                 if (MovesCardOutOfGrave(first))
                 {
                     string exo = ExosisterNote(view, header);
@@ -136,6 +155,16 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             }
 
             // 3. Nothing worth committing: sets, value effects, then the Battle Phase / End Phase.
+            if (RemovalAction(state, view, header, true) is { } cleanup) return cleanup;
+            bool stalled = !HasEngineBoard(view);
+            _lastStalledMainPhase = stalled ? header.CurrentTurn : -1;
+            if (stalled && view.FreeSpellZones > 0 &&
+                SurvivalSet(state.SpellSetableCards ?? Array.Empty<DynamicCard>(), view.MySets) is { ID: > 0 } cover)
+            {
+                _setThisTurn.Add(cover.ID);
+                Log(header, "SET", $"Set {Name(cover.ID)} for battle defense while the engine is stalled.");
+                return cover.SetSpellTrap();
+            }
             var housekeeping = Housekeeping(state, view, header);
             if (housekeeping.HasValue)
                 return housekeeping.Value;
@@ -152,7 +181,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 $"pieces: {string.Join(", ", view.PlacedPieces.Select(card => Name(card.ID)))} | opp field {view.OppField.Count()} card(s), opp hand {view.OppHandCount} | matchup {_matchup}{sky}");
         }
 
-        private void LogStop(PlanResult plan, View view, BotStateHeader header)
+        private void LogStop(PlanResult plan, LineAssessment<Sim, PlanStep>? robust, View view, BotStateHeader header)
         {
             if (plan.First == null)
             {
@@ -162,8 +191,11 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
             // A line exists but is not worth the cards it spends: say what is preserved.
             var sim = BuildSim(view);
-            var spent = sim.Hand.Except(plan.Final?.Hand ?? new List<int>()).Select(Name).ToList();
-            Log(header, "STOP", $"Best continuation '{DescribePlan(plan)}' reaches {plan.BestScore:0.0} vs {plan.StopScore:0.0} for stopping: " +
+            var steps = robust?.Line.Steps ?? plan.Steps;
+            var final = robust?.Line.States[^1] ?? plan.Final;
+            var spent = sim.Hand.Except(final?.Hand ?? new List<int>()).Select(Name).ToList();
+            Log(header, "STOP", $"Best continuation '{string.Join(" -> ", steps.Select(step => step.Describe()))}' reaches " +
+                $"{robust?.RobustValue ?? plan.BestScore:0.0} vs {plan.StopScore:0.0} for stopping: " +
                 $"not worth spending {(spent.Count > 0 ? string.Join(", ", spent) : "the remaining cards")}. Preserving them for the next turn / the opponent's turn.");
         }
 
@@ -181,7 +213,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 return "";
             var answers = new List<string>();
             if (view.FieldSpell.ID == EndgameProblem && view.PlacedPieces.Count() >= 4 && !_used.Contains("EG4")) answers.Add("Endgame 4+ banishes the Xyz");
-            if (view.InHand(GhostMourner) && !_lockLightEarthWind && !_used.Contains("MOURNER")) answers.Add("Ghost Mourner negates it");
+            if (view.InHand(GhostMourner) && !_lockLightEarthWind && !_sparkFromHand && !_used.Contains("MOURNER")) answers.Add("Ghost Mourner negates it");
             if (view.MyMonsters.Any(card => card.IsFaceup() && card.IsCode(Hyperion) && !card.IsDisabled())) answers.Add("Hyperion banishes it");
             if (_variant.DynamicExosisterModel)
             {
@@ -347,7 +379,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
         private IdleCmdResponse? PotOfProsperityAction(IdleCmdData state, View view, BotStateHeader header)
         {
-            if (_used.Contains("POT") || !FindActivable(state, PotOfProsperity, CardLocation.Hand, -1, out var pot))
+            if (_searchLocked || view.OppMonsters.Any(AngelechyInteraction.ReplacesSearch) || _used.Contains("POT") || !FindActivable(state, PotOfProsperity, CardLocation.Hand, -1, out var pot))
                 return null;
             // Halved damage this turn: never when an OTK is on the table (open field, we can attack).
             bool otkWindow = header.CurrentTurn > 1 && (DuelPhase)header.CurrentPhase == DuelPhase.Main1 && view.OppMonsters.Count <= 1;
@@ -377,7 +409,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             {
                 var ctx = BuildContext(view, header, opponentTurn: false);
                 var candidates = (state.SpellSetableCards ?? Array.Empty<DynamicCard>())
-                    .Where(card => card.ID is Verdict or OpeningToE4 or Disturbance or DominusPurge or DominusImpulse or Typhoon)
+                    .Where(card => card.ID is Verdict or OpeningToE4 or Disturbance or DominusPurge or DominusImpulse or Typhoon or ForbiddenChalice)
+                    .Where(card => !card.IsCode(ForbiddenChalice) || !view.MySets.Any(c => c.IsCode(ForbiddenChalice)))
                     .Select(card => new { Card = card, Gain = AngelechyPlanner.SetValue(sim, card.ID) - AngelechyPlanner.HandValue(sim, card.ID, ctx) })
                     .Where(x => x.Gain > 0)
                     .OrderByDescending(x => AngelechyPlanner.SetValue(sim, x.Card.ID))
@@ -404,9 +437,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 }
             }
 
-            if (!_used.Contains("NS") && header.CurrentTurn > 1)
+            if (!_used.Contains("NS") && view.FreeMonsterZones > 0)
             {
+                var risk = EstimateRisk(view.OppMonsters, view.MyMonsters, view.OppHandCount, true);
+                Log(header, "RISK", $"Next turn visible {risk.Visible}, with {risk.ExtraBodies} possible extra attackers {risk.Extended} vs {view.MyLp} LP.");
                 var blocker = BattleDamage.EmergencySet(state.MonsterSetableCards, view.Hand, view.OppMonsters, view.MyMonsters, view.MyLp);
+                if (blocker.ID == 0 && !view.MySets.Any(c => c.IsCode(BookOfEclipse, DominusSpark)))
+                    blocker = RiskBlocker(state.MonsterSetableCards, view.Hand, view.OppMonsters, view.MyMonsters, view.OppHandCount, view.MyLp);
                 if (blocker.ID > 0)
                 {
                     _used.Add("NS");

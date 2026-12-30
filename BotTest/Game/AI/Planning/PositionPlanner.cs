@@ -16,7 +16,8 @@ internal sealed class PositionPlanner
     internal IdleCmdResponse? Choose(BotStateHeader header, IdleCmdData state,
         IReadOnlyList<DynamicCard> allies, IReadOnlyList<DynamicCard> enemies, int lp, int enemyLp,
         Func<DynamicCard, DynamicCard, double> trade, Func<DynamicCard, DynamicCard[], bool> material,
-        Action<string> log, bool finishing = false, Func<DynamicCard, bool>? guard = null)
+        Action<string> log, bool finishing = false, Func<DynamicCard, bool>? guard = null,
+        Func<DynamicCard, double>? flipEffectGain = null)
     {
         if (turn != header.CurrentTurn) { attempted.Clear(); turn = header.CurrentTurn; }
         var offers = state.ReposableCards ?? Array.Empty<DynamicCard>();
@@ -68,6 +69,8 @@ internal sealed class PositionPlanner
                     (score, reason) = (100000 + next.Attack, $"projected lethal {lethal} vs {enemyLp}");
                 else if (safe && card.IsFacedown() && material(next, board))
                     (score, reason) = (20000, "unlock Extra Deck material, recheck after flip");
+                else if (safe && card.IsFacedown() && flipEffectGain?.Invoke(next) is double gain && gain > 0)
+                    (score, reason) = (15000 + Math.Min(gain, 1000), $"unlock a useful monster effect, gain {gain:0.0}");
                 else if (finishing && battle && safe && next.Attack > 0 &&
                     (enemies.Count == 0 || enemies.Any(e => e.IsFaceup() && e.ID > 0 &&
                         next.Attack > (e.IsAttack() ? e.Attack : e.Defense) && trade(next, e) > 0)))

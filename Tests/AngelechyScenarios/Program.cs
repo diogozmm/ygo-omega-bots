@@ -1,9 +1,12 @@
 using BotTest.Game.AI.Opponent;
+using BotTest.Game.AI.Planning;
 using System.IO.Compression;
 using BotTest.Decks;
 using BotTest.Game.AI.Bots.MasterDuel.Angelechy;
 using BotTest.Game.AI.Bots.MasterDuel.Blitzclique;
 using BotTest.Web;
+using OmegaBotWrapper.Enum;
+using OmegaBotWrapper.Struct;
 using static BotTest.Game.AI.Bots.MasterDuel.Angelechy.AngelechyCardId;
 
 // Offline scenarios for the Angelechy planner (Advanced + Genesys). They build public states by hand and
@@ -37,9 +40,8 @@ Sim Build(AngelechyVariant v, int[] hand, int[]? grave = null, int[]? placed = n
     }
     foreach (var pair in v.ExtraDeck)
         sim.Extra[pair.Key] = Math.Max(0, pair.Value - sim.Placed.Count(x => x == pair.Key) - sim.Mons.Count(m => m.Id == pair.Key) - sim.Grave.Count(x => x == pair.Key));
-    var taken = sim.Opp.Where(o => o.Monster).Select(o => 4 - o.Column).ToHashSet();
+    var taken = sim.Opp.Where(o => o.Monster && !o.Emz).Select(o => 4 - o.Column).ToHashSet();
     sim.OppFreeZones = Enumerable.Range(0, 5).Where(z => !taken.Contains(z)).ToList();
-    sim.OppFreeMmz = sim.OppFreeZones.Count;
     if (v.DynamicExosisterModel)
     {
         sim.DynamicExo = true;
@@ -376,9 +378,78 @@ Console.WriteLine("\n4. Exosister transformation (face-up Martha on their field,
 
     t = New();
     t.Observe(Obs(3, 5, myHand: new[] { Problem, Checkker }));
-    t.ExpectSearch("StrategyScore add Verdict", new[] { Problem, Checkker });
+    t.ExpectSearch("StrategyScore add Verdict", new[] { Problem, Checkker }, inferLock: false);
     t.Observe(Obs(3, 5, myHand: new[] { Problem, Checkker }));
-    Check(t.SearchLocked, "search resolved, nothing chained, nothing new in hand: searches locked (unknown lock effect)");
+    Check(!t.SearchLocked && t.FrustratedSearch != null, "Angelechy: a missing addition alone is not a lock");
+
+    // Client 26_12_29-21_35_15: after Prosperity, Strategy Score and Opposition.
+    int[] held = { GhostMourner, EffectVeiler, DrollAndLockBird, GhostOgre };
+    var temporary = new SimMonster { Id = Bastion, Temp = true, Negated = true, Seq = 2 };
+    var stalled = Build(adv, held, grave: new[] { PotOfProsperity, StrategyScore, Opposition, Verdict },
+        placed: new[] { Castellan }, mons: new[] { temporary }, used: new[] { "SS1", "OPP", "CAST_T", "SEN_T", "LDLOCK" });
+    stalled.SenOnOpp = true;
+    stalled.NoDraw = true;
+    stalled.Extra[Seneschal] = 0;
+    foreach (var id in new[] { Legatia, Kusanagi, Destrier }) stalled.Extra[id] = Math.Max(0, stalled.Ex(id) - 1);
+    var corrected = Plan(stalled);
+    Print("21:35 Verdict after Opposition", corrected);
+    Check(!corrected.Steps.Any(x => x.Kind == StepKind.VerdictGy && x.CostSends.Contains(Bastion)),
+        "21:35 do not send temporary Bastion for Verdict");
+    var onlyGift = Build(adv, held, grave: new[] { Verdict, BrilliantMove }, mons: new[] { temporary });
+    Check(!Plan(onlyGift).Steps.Any(x => x.Kind is StepKind.VerdictGy or StepKind.BrilliantMoveGy),
+        "no GY follow-up available from a body returning to the Extra Deck");
+    var legal = Build(adv, held, grave: new[] { Verdict }, mons: new[] { temporary }, placed: new[] { Castellan });
+    var replacement = AngelechyPlanner.Plan(legal, new PlanContext(), x => x.Kind == StepKind.VerdictGy);
+    Check(replacement.First?.CostSends.SingleOrDefault() == Castellan && replacement.Path[1].Grave.Contains(Castellan) &&
+        replacement.Path[1].Mons.Any(m => m.Temp && m.Id == Bastion), "21:35 use placed Castellan instead and keep the temporary body");
+    t = New();
+    legal.BanishInstead = true;
+    Check(AngelechyPlanner.Plan(legal, new PlanContext(), x => x.Kind == StepKind.VerdictGy).First == null,
+        "Verdict cannot complete a GY send under a banishment replacement");
+    t.Observe(Obs(1, 5, myHand: held));
+    t.ExpectSearch("Verdict -> Bastion -> Shatranga -> e4", held, inferLock: false);
+    t.Observe(Obs(1, 5, myHand: held));
+    Check(!t.SearchLocked && t.FrustratedSearch != null, "21:35 missing Shatranga trigger leaves later searches available");
+    t.ExpectSearch("Terraforming", held, inferLock: false);
+    t.Observe(Obs(1, 5, myHand: held.Append(Problem).ToArray()));
+    Check(!t.SearchLocked && t.FrustratedSearch == null, "later addition succeeds after a failed sequence");
+    t.Observe(Obs(1, 4, grave: new[] { Card(Droll, M) }));
+    Check(t.SearchLocked, "a real Droll still blocks later searches");
+    t.Observe(Obs(2, 4, grave: new[] { Card(Droll, M) }, newTurn: true, myTurn: false));
+    Check(!t.SearchLocked, "Droll expires at the turn boundary");
+
+    // 26_12_29-21_31_36: two discards before the first idle, then a draw after each add.
+    var pressure = new AngelechySearchPressure();
+    var opening = new[] { Card(42141493, M), Card(47605577, M) };
+    pressure.Observe(1, true, 3, opening);
+    var taxed = new PlanContext { AddPenalty = pressure.AddPenalty };
+    var firstHand = Build(adv, new[] { StrategyScore, EndgameProblem, AshBlossom, StrategyScore, Terraforming });
+    var route = AngelechyPlanner.Plan(firstHand, taxed);
+    Print("21:31 search pressure", route);
+    Check(taxed.AddPenalty > 0 && route.Final!.NonDrawAdds > 0 &&
+        Math.Abs(AngelechyPlanner.Evaluate(route.Final, new PlanContext()) - route.BestScore -
+            route.Final.NonDrawAdds * taxed.AddPenalty) < 0.0001,
+        "21:31 searches stay available and charge once per actual non-draw add");
+    Check(taxed.With(100, false).AddPenalty == taxed.AddPenalty &&
+        AngelechyPlanner.Evaluate(firstHand, taxed) == AngelechyPlanner.Evaluate(firstHand, new PlanContext()),
+        "robust replans preserve the penalty without charging for cards already in hand");
+    pressure.Observe(2, false, 4, opening);
+    Check(pressure.AddPenalty == 0, "search pressure expires even with Squeeze in the GY");
+    pressure = new AngelechySearchPressure();
+    pressure.Observe(1, true, 4, opening);
+    Check(pressure.AddPenalty == 0, "immediate draw mode does not tax subsequent searches");
+    pressure = new AngelechySearchPressure();
+    pressure.Observe(1, true, 4, opening.Take(1).ToArray());
+    Check(pressure.AddPenalty == 0, "summon draws alone do not penalize searches");
+    opening[1].Reason = 0x40;
+    pressure.Observe(1, true, 3, opening);
+    Check(pressure.AddPenalty == 0, "sending Squeeze by effect is not activating it");
+    opening[1].Reason = 0x80;
+    pressure.Observe(1, true, 2, opening);
+    Check(pressure.AddPenalty > 0, "mid-turn discard as cost can start search pressure");
+    int firstAdd = route.Steps.FindIndex(step => step.Searches.Count > 0);
+    var failed = AngelechyPlanner.Interrupt(route.Path[firstAdd], route.Path[firstAdd + 1], route.Steps[firstAdd]);
+    Check(failed.NonDrawAdds == 0, "an interrupted action does not feed a draw");
 
     t = New();
     t.Observe(Obs(3, 5, myHand: new[] { Problem }));
@@ -504,6 +575,77 @@ Console.WriteLine("\n4. Exosister transformation (face-up Martha on their field,
     Check(plan.First?.Kind == StepKind.FoolishBurial && plan.Steps.Any(x => x.Kind == StepKind.DisturbanceGy),
         "replay: Foolish Burial Goods gives access to Disturbance before using the discard");
 }
+
+// The four set cards from turn 2 are anonymous. Run this with an unknown matchup.
+{
+    var backRow = Enumerable.Range(0, 4).Select(column => new OppTarget
+        { Column = column, FaceUp = false, SetSpellTrap = true, Value = 4.5 }).ToArray();
+    var ctx = new PlanContext { CanAttackAfter = true };
+    var adapter = new AngelechyRobustAdapter(ctx, 3000);
+    var noKnownResponses = new Dictionary<InterruptionKind, double>();
+    var root = Build(gen, new[] { DominusPurge, TraptantalizingTune, PsyFrameDriver, SkullMeister },
+        banished: new[] { Disturbance }, field: Problem, opp: backRow, used: new[] { "FBG", "DIST2" });
+    var main = AngelechyPlanner.Plan(root, ctx);
+    var ranked = adapter.Rank(AngelechyPlanner.Candidates(root, ctx, main, 3, 3000), noKnownResponses);
+    foreach (var result in ranked)
+        Console.WriteLine("   Replay after Problem activates: " + result.Describe(step => step.Describe()));
+    Check(ranked.Select(r => r.Line.Steps[0]).Where(s => s.Kind == StepKind.ProblemIgnition)
+            .Select(s => s.Discard).ToHashSet().SetEquals(new[] { DominusPurge, TraptantalizingTune }),
+        "the replay compares both legal Problem costs even when the clean plans favor one");
+    var ignition = ranked.First(r => r.Line.Steps[0].Kind == StepKind.ProblemIgnition).Line;
+    var stopped = AngelechyRobustAdapter.InterruptProblemRemoval(root, ignition.Steps[0]);
+    Check(stopped.Field == 0 && stopped.Mons.Count == 0 && stopped.Placed.Count == 0 &&
+          stopped.Used.Contains("P_IGN") && stopped.InGrave(ignition.Steps[0].Discard) &&
+          !stopped.InHand(ignition.Steps[0].Discard) && stopped.OppSetCount == 3 &&
+          !stopped.Used.Contains("BAST_T") && !stopped.Used.Contains("DEST_T"),
+        "generic field removal spends the discard and the opposing set without resolving Problem");
+
+    root = Build(gen, new[] { DominusPurge, TraptantalizingTune, PsyFrameDriver, SkullMeister },
+        grave: new[] { Disturbance }, opp: backRow, used: new[] { "FBG" });
+    main = AngelechyPlanner.Plan(root, ctx);
+    ranked = adapter.Rank(AngelechyPlanner.Candidates(root, ctx, main, 3, 3000), noKnownResponses);
+    foreach (var result in ranked)
+        Console.WriteLine("   Replay before Disturbance: " + result.Describe(step => step.Describe()));
+    Check(main.First?.Searches.Contains(Problem) == true &&
+          ranked[0].Line.Steps[0] is { Kind: StepKind.DisturbanceGy } search && search.Searches.Contains(Opposition),
+        "four anonymous sets make the replay search for Opposition before exposing a discard to field removal");
+
+    foreach (var matchup in new[] { Matchup.Unknown, Matchup.Exosister })
+    {
+        var profile = new OpponentModel(OpponentProfiles.ForGenesys);
+        profile.Observe(matchup, handCount: 0, setSpellTraps: 4, publicIds: new[] { 23153227, 7477101, Martha, Elis, 77675029 });
+        var replayContext = new PlanContext { Matchup = matchup, CanAttackAfter = true };
+        var replayMain = AngelechyPlanner.Plan(root, replayContext);
+        var replayRank = new AngelechyRobustAdapter(replayContext, 3000)
+            .Rank(AngelechyPlanner.Candidates(root, replayContext, replayMain, 3, 3000), profile.Chances());
+        Check(replayRank[0].Line.Steps[0] is { Kind: StepKind.DisturbanceGy } reply && reply.Searches.Contains(Opposition),
+            $"replay order with the live forecast for {matchup}: {replayRank[0].Describe(step => step.Describe())}");
+    }
+
+    foreach (var target in root.Opp)
+    {
+        target.FaceUp = true;
+        target.SetSpellTrap = false;
+    }
+    var clearMain = AngelechyPlanner.Plan(root, ctx);
+    var clearRank = new AngelechyRobustAdapter(ctx, 3000)
+        .Rank(AngelechyPlanner.Candidates(root, ctx, clearMain, 3, 3000), noKnownResponses);
+    Check(clearRank[0].Line.Steps[0].Searches.Contains(Problem) && clearRank[0].Outcomes.Count == 0,
+        "without face-down responses, the same hand searches for Problem");
+
+    // If Problem is already the play, a discarded Disturbance can become a fresh starter.
+    root = Build(gen, new[] { DominusPurge, Disturbance }, field: Problem,
+        opp: Enumerable.Range(0, 4).Select(column => new OppTarget
+            { Column = column, FaceUp = false, SetSpellTrap = true, Value = 4.5 }).ToArray());
+    main = AngelechyPlanner.Plan(root, ctx);
+    ranked = new AngelechyRobustAdapter(ctx, 3000)
+        .Rank(AngelechyPlanner.Candidates(root, ctx, main, 3, 3000), noKnownResponses);
+    var costs = ranked.Where(r => r.Line.Steps[0].Kind == StepKind.ProblemIgnition)
+        .ToDictionary(r => r.Line.Steps[0].Discard);
+    Check(ranked[0].Line.Steps[0] is { Kind: StepKind.ProblemIgnition, Discard: Disturbance } &&
+          costs[Disturbance].Outcomes[0].Value > costs[DominusPurge].Outcomes[0].Value,
+        "Problem discards Disturbance when its graveyard search gives a recovery that Purge cannot");
+}
 // 26_11_18-10_51_08, turns 4 and 6.
 {
     var root = Build(gen, new[] { PsyFrameDriver, SkullMeister, TraptantalizingTune, Typhoon },
@@ -543,6 +685,339 @@ Console.WriteLine("\n4. Exosister transformation (face-up Martha on their field,
     double live = AngelechyPlanner.Evaluate(board, context);
     board.Deck = new() { [Verdict] = 3 };
     Check(AngelechyPlanner.Evaluate(board, context) < live, "remaining engine density changes draw value");
+}
+
+// A removal must free its actual zone before Opposition places Seneschal.
+{
+    var field = Enumerable.Range(0, 5).Select(column => new OppTarget
+    {
+        Monster = true, Column = column, Value = column == 1 ? 9 : 0
+    }).ToArray();
+    var root = Build(gen, new[] { Opposition }, mons: new[] { new SimMonster { Id = Shatranga } }, opp: field);
+    var context = new PlanContext();
+    var plan = AngelechyPlanner.Plan(root, context, s => s.Kind == StepKind.MonsterEffect);
+    var afterRemoval = plan.Path.Skip(1).FirstOrDefault();
+    var afterOpposition = plan.Path.FirstOrDefault(s => s.Used.Contains("OPP"));
+    Check(afterRemoval?.OppFreeZones.SequenceEqual(new[] { 3 }) == true &&
+          afterOpposition is { SenColumn: 1, OppFreeZones.Count: 0 },
+        "removal on a full board lets Opposition give Seneschal in the column that opened");
+
+    field[1].Value = 0;
+    var extraMonster = new OppTarget { Monster = true, Emz = true, Column = 1, Value = 9 };
+    root = Build(gen, new[] { Opposition }, mons: new[] { new SimMonster { Id = Shatranga } },
+        opp: field.Append(extraMonster).ToArray());
+    plan = AngelechyPlanner.Plan(root, context, s => s.Kind == StepKind.MonsterEffect);
+    Check(plan.Path.Skip(1).FirstOrDefault() is { OppFreeZones.Count: 0 } &&
+          plan.Steps.All(s => s.Kind != StepKind.Opposition),
+        "removing an Extra Monster Zone occupant does not open a Main Monster Zone");
+}
+
+// Client replay 26_12_29-18_55_07. Keep the matchup unknown and give the defensive policy
+// only the monsters and remaining LP visible at the particular battle window.
+{
+    DynamicCard Card(int id, CardLocation location, byte slot = 0, byte controller = 1,
+        int attack = 0, int defense = 0, CardPosition position = CardPosition.FaceUpAttack,
+        CardType type = CardType.Monster) => new()
+    {
+        ID = id, Attack = attack, Defense = defense, Position = (byte)position, Type = (int)type,
+        CurrentCoordinates = new CardCoordinate { Controller = controller, Location = (byte)location, Sequence = slot }
+    };
+
+    // Standard Angelechy, 26_12_29-23_33_56. No matchup or hidden hand supplied.
+    var cielo = Card(73090586, CardLocation.MonsterZone, 5, 0, 2100,
+        type: CardType.Monster | CardType.Xyz | CardType.Effect);
+    var outside = cielo;
+    outside.CurrentCoordinates.Sequence = 3;
+    var disabled = cielo;
+    disabled.Status = (int)OmegaBotWrapper.Enum.Status.Disabled;
+    var secondZone = cielo;
+    secondZone.CurrentCoordinates.Sequence = 6;
+    Check(AngelechyInteraction.Unaffected(cielo) && AngelechyInteraction.ReplacesSearch(secondZone) &&
+        !AngelechyInteraction.Unaffected(outside) && !AngelechyInteraction.ReplacesSearch(disabled),
+        "23:33 live Cielo needs an Extra Monster Zone, even after detaching the last material");
+    var noCards = Array.Empty<DynamicCard>();
+    Check(!AngelechyBotBrain.ChaliceTarget(cielo, new[] { cielo }, false) &&
+        AngelechyBotBrain.ChaliceTarget(outside, new[] { outside }, false) &&
+        AngelechyBotBrain.RemovalChoice(new[] { cielo }, noCards, true, true, 8000, false) == SantaClaws,
+        "do not negate or destroy immune Cielo, tribute remains available");
+    // 23:48:34. At the end of T1 the two Cielos and Lapi represent 4900,
+    // including the possible position change. Only use the known board and hand size.
+    var veil = Card(EffectVeiler, CardLocation.Hand, controller: 1);
+    veil.Level = 1;
+    var effectType = CardType.Monster | CardType.Effect;
+    var mainCielo = Card(75934716, CardLocation.MonsterZone, 2, 0, 2100, type: effectType);
+    mainCielo.Level = 7;
+    var lapi = Card(47828069, CardLocation.MonsterZone, 1, 0, 700,
+        position: CardPosition.FaceUpDefence, type: effectType);
+    var developed = new[] { cielo, mainCielo, lapi };
+    var pressure48 = AngelechyBotBrain.EstimateRisk(developed, noCards, 5, true);
+    Check(pressure48 is { Visible: 4900, Extended: 8500, ExtraBodies: 2, WithBlocker: 7800 },
+        "23:48 separate 4900 public damage from a lethal two-attacker extension");
+    Check(AngelechyBotBrain.RiskBlocker(new[] { veil }, new[] { veil }, developed, noCards, 5, 8000).ID == EffectVeiler &&
+        AngelechyBotBrain.RiskBlocker(noCards, new[] { veil }, developed, noCards, 5, 8000).ID == 0 &&
+        AngelechyBotBrain.RiskBlocker(new[] { veil }, new[] { veil }, developed, noCards, 0, 8000).ID == 0,
+        "23:48 set a legal blocker on T1 only when it changes projected survival");
+    var spent = new HashSet<(int, byte)>();
+    var nextCielo = mainCielo;
+    nextCielo.CurrentCoordinates.Sequence = 3;
+    var pending48 = developed.Append(nextCielo).ToArray();
+    DynamicCard PickVeiler(DynamicCard[] board, DynamicCard[] fresh, DynamicCard source = default,
+        bool mainOne = true, bool exposed = true) =>
+        AngelechyBotBrain.ChooseVeiler(board, fresh, source, false,
+            AngelechyBotBrain.EstimateRisk(board, noCards, 4, false), 8000, exposed, mainOne, spent);
+    Check(BattleWindow.Same(PickVeiler(pending48, new[] { nextCielo }), nextCielo) &&
+        PickVeiler(developed, noCards).ID == 0 && PickVeiler(developed, new[] { cielo }, cielo).ID == 0,
+        "23:48 if Veiler is held, use the fresh main-zone copy, never guess an old target or target immune Xyz");
+    // 23:59:22: Ghost Ogre stopped Problem, then their first Main Phase began on an empty board.
+    Check(AngelechyBotBrain.RiskBlocker(new[] { veil }, new[] { veil }, noCards, noCards, 4, 8000).ID == 0,
+        "23:59 keep Veiler on an empty board with no visible pressure");
+    Check(PickVeiler(new[] { mainCielo }, new[] { mainCielo }).ID == mainCielo.ID &&
+        PickVeiler(new[] { mainCielo }, noCards, mainCielo).ID == mainCielo.ID,
+        "23:59 first main-deck Cielo is a proactive option even without a chain source, or a confirmed response");
+    var disabledBody = mainCielo;
+    disabledBody.Status = (int)OmegaBotWrapper.Enum.Status.Disabled;
+    Check(PickVeiler(new[] { disabledBody }, new[] { disabledBody }).ID == 0 &&
+        PickVeiler(new[] { mainCielo }, new[] { mainCielo }, mainOne: false).ID == 0 &&
+        PickVeiler(new[] { mainCielo }, noCards, Card(998866, CardLocation.Grave)).ID == 0,
+        "avoid disabled targets, speculative Main2 negation and off-field sources");
+    spent.Add((mainCielo.ID, mainCielo.CurrentCoordinates.Sequence));
+    Check(PickVeiler(pending48, noCards, mainCielo).ID == 0 &&
+        BattleWindow.Same(PickVeiler(pending48, noCards, nextCielo), nextCielo),
+        "preserve a second Veiler for another copy even at high damage risk");
+    var anonymous = Card(99001234, CardLocation.MonsterZone, 0, 0, 1900, type: effectType);
+    Check(PickVeiler(new[] { anonymous }, new[] { anonymous }).ID == anonymous.ID &&
+        PickVeiler(new[] { anonymous }, new[] { anonymous }, exposed: false).ID == 0,
+        "generic proactive Veiler depends on exposure, not deck identity");
+    var aim = new BotTest.Game.AI.Brains.InterruptionTracker(id => id.ToString());
+    aim.Aim(EffectVeiler, nextCielo);
+    Check(aim.TargetIndex(EffectVeiler, new[] { mainCielo, cielo, nextCielo }, DHint.TARGET, 1) == 2,
+        "Veiler target survives a reordered Omega prompt with two copies and the immune Xyz");
+    var alreadyCovered = mainCielo;
+    alreadyCovered.Negator = new CardCoordinate { Location = (byte)CardLocation.SpellZone };
+    Check(!AngelechyBotBrain.VeilerLegal(alreadyCovered, false),
+        "do not add Veiler to an already negated link");
+    var riskBoard = Build(adv, new[] { EffectVeiler }, opp: new[] {
+        new OppTarget { Monster = true, Atk = 2400, Column = 2 },
+        new OppTarget { Monster = true, Atk = 2500, Column = 1 } });
+    Check(AngelechyPlanner.Evaluate(riskBoard, new PlanContext { OppHandCount = 5 }) <
+        AngelechyPlanner.Evaluate(riskBoard, new PlanContext { OppHandCount = 0 }),
+        "a live opponent hand changes planning before we reach the defensive set decision");
+    var full = Enumerable.Range(0, 5).Select(i => Card(99001240+i, CardLocation.MonsterZone, (byte)i, 0, 1500)).ToArray();
+    Check(AngelechyBotBrain.EstimateRisk(full, noCards, 6, true).ExtraBodies == 0,
+        "a full main monster zone gets no speculative extra bodies");
+    var immune = new OppTarget { Id = cielo.ID, Monster = true, Emz = true, Column = 1, Atk = 2100, Value = 9,
+        Unaffected = AngelechyInteraction.Unaffected(cielo), ReplacesSearch = AngelechyInteraction.ReplacesSearch(cielo) };
+    var replay = Build(adv, new[] { StrategyScore, FoolishBurialGoods, BrilliantMove, Verdict },
+        placed: new[] { Destrier }, opp: new[] { immune }, used: new[] { "OPP", "DEST_T", "SEN_T" });
+    replay.SenOnOpp = true;
+    replay.SenColumn = 4;
+    var replayLine = AngelechyPlanner.Plan(replay, new PlanContext { AddPenalty = 0.6 });
+    Print("23:33 after Cielo", replayLine);
+    Check(replayLine.Steps.All(x => x.Searches.Count == 0) && replayLine.Final!.Opp.Any(o => o.Id == cielo.ID),
+        "23:33 after Cielo no guaranteed Problem or fictitious removal");
+    foreach (var kind in new[] { StepKind.StrategyScore, StepKind.DisturbanceGy })
+    {
+        var root = Build(adv, new[] { StrategyScore }, grave: new[] { Disturbance }, opp: new[] { immune });
+        // Inspect legal successors even if stopping is preferable to spending a starter.
+        var choice = AngelechyPlanner.Expand(root, new PlanContext()).First(state => state.Steps[0].Kind == kind);
+        Check(choice.Steps[0].ReplacementDraw && choice.Draws == 1 &&
+            choice.NonDrawAdds == 0 && !choice.InHand(Problem) &&
+            choice.Dk(Problem) == root.Dk(Problem), $"23:33 {kind} models a draw, no Squeeze tax or known card");
+    }
+    var clear = Build(adv, new[] { StrategyScore });
+    var normalSearch = AngelechyPlanner.Expand(clear, new PlanContext()).First(x => x.Steps[0].Kind == StepKind.StrategyScore);
+    Check(normalSearch.Draws == 0 && normalSearch.NonDrawAdds == 1 && normalSearch.Steps[0].Searches.Count == 1,
+        "normal searches resume when the replacement leaves play");
+    var bodyPair = new[] { new SimMonster { Id = Destrier, Seq = 2 }, new SimMonster { Id = Shatranga, Seq = 1 } };
+    var board = Build(adv, new[] { EffectVeiler, AshBlossom }, grave: new[] { Verdict }, mons: bodyPair,
+        opp: new[] { immune }, used: new[] { "DEST_T", "BM1", "BM2", "OPP", "SS1", "DIST2" });
+    var verdict = AngelechyPlanner.Plan(board, new PlanContext(), x => x.Kind == StepKind.VerdictGy && x.Places.Contains(Shatranga));
+    Check(verdict.First?.ReplacementDraw == true && verdict.Path[1].Draws == 1 && !verdict.Path[1].InHand(OpeningToE4),
+        "23:33 Verdict into Shatranga cannot promise Opening to e4");
+    Check(AngelechyPlanner.Plan(board, new PlanContext(), x => x.Kind == StepKind.MonsterEffect).First == null,
+        "23:33 Shatranga and Destrier both skip the immune target");
+    board.SenOnOpp = true;
+    board.SenColumn = 4;
+    var redirect = AngelechyPlanner.Plan(board, new PlanContext(), x => x.Kind == StepKind.MonsterEffect);
+    Check(redirect.First != null && !redirect.Path[1].SenOnOpp && redirect.Path[1].Opp.Single().Id == cielo.ID,
+        "23:33 remove their 3000 ATK Seneschal instead of Cielo");
+    var memory = new BanishAttempts();
+    var other = Card(99887766, CardLocation.MonsterZone, 3, 0, 3000);
+    var visible = new[] { other };
+    memory.Aim(other);
+    memory.Observe(visible, false, false, false);
+    Check(!memory.Avoid(other) && memory.Observe(visible, true, false, false) == other.ID && memory.Avoid(other),
+        "a surviving anonymous target is suppressed only after resolution");
+    var resisted = new OppTarget { Id = other.ID, Monster = true, Column = 1, Atk = 3000, Value = 9, AvoidBanish = memory.Avoid(other) };
+    var retry = Build(adv, Array.Empty<int>(), mons: bodyPair, opp: new[] { resisted });
+    Check(!AngelechyPlanner.Expand(retry, new PlanContext()).Any(x => x.Steps[0].Kind == StepKind.MonsterEffect),
+        "a second piece does not retry the same failed banish against an unknown target");
+    var sameName = other;
+    sameName.CurrentCoordinates.Sequence = 2;
+    Check(!memory.Avoid(sameName), "another copy in a different slot remains eligible");
+    memory.Observe(noCards, false, false, false);
+    Check(!memory.Avoid(other), "leaving the field clears the failure");
+    memory.Aim(other);
+    memory.Observe(visible, true, true, false);
+    Check(!memory.Avoid(other), "an intervening response is not evidence of immunity");
+    memory.Aim(other);
+    memory.Observe(visible, true, false, false);
+    memory.Observe(visible, true, false, true);
+    Check(!memory.Avoid(other), "new turn clears failed banishes");
+
+    const int arianna = 1225009, lovely = 2347656, susanoo = 17020474;
+    var replayHands = new[]
+    {
+        new[] { DominusSpark, SkullMeister, GhostOgre, BookOfEclipse, DominusSpark },
+        new[] { DominusSpark, SkullMeister, GhostOgre, BookOfEclipse, DominusSpark, Disturbance },
+        new[] { DominusSpark, SkullMeister, BookOfEclipse, DominusSpark, Disturbance, Disturbance }
+    };
+    Check(replayHands.All(hand => Plan(Build(gen, hand)).First == null),
+        "18:55 replay turns 2, 4 and 6 have no starter");
+    var bookInHand = Card(BookOfEclipse, CardLocation.Hand, type: CardType.Spell);
+    var sparkInHand = Card(DominusSpark, CardLocation.Hand, type: CardType.Trap);
+    var setBook = Card(BookOfEclipse, CardLocation.SpellZone, position: CardPosition.FaceDownDefence, type: CardType.Spell);
+    var setSpark = Card(DominusSpark, CardLocation.SpellZone, slot: 1, position: CardPosition.FaceDownDefence, type: CardType.Trap);
+    Check(AngelechyBotBrain.SurvivalSet(new[] { sparkInHand, bookInHand }, Array.Empty<DynamicCard>()).ID == BookOfEclipse &&
+          AngelechyBotBrain.SurvivalSet(new[] { sparkInHand, bookInHand }, new[] { setBook }).ID == DominusSpark &&
+          AngelechyBotBrain.SurvivalSet(new[] { sparkInHand }, new[] { setSpark }).ID == 0,
+        "stall sets the legal Book first, then one Spark, without setting duplicates");
+
+    var lovelyOnField = Card(lovely, CardLocation.MonsterZone, 2, controller: 0, attack: 2900);
+    var ariannaOnField = Card(arianna, CardLocation.MonsterZone, 1, controller: 0, attack: 1600);
+    // 19:43:39, T2 and T4. Reconstruct the two idle decisions independently.
+    var ariane = Card(75730490, CardLocation.MonsterZone, 1, 0, 1800);
+    var arias = Card(73602965, CardLocation.MonsterZone, 4, 0, 1500);
+    var empty = Array.Empty<DynamicCard>();
+    var t2 = new[] { ariane, lovelyOnField };
+    var t4 = new[] { lovelyOnField, arias };
+    Check(AngelechyBotBrain.RemovalChoice(t2, empty, true, false, 8000, false) == Raigeki &&
+          AngelechyBotBrain.RemovalChoice(t4, empty, true, false, 300, false) == Raigeki,
+        "19:43 Raigeki clears 4700 on T2 or 4400 on T4 if still available");
+    // 19:17:08. Only backrow at first, then the Seneschal we gave them.
+    var gift = Card(Seneschal, CardLocation.MonsterZone, 0, 0, 2500);
+    Check(AngelechyBotBrain.RemovalChoice(empty, new[] { setBook }, true, true, 8000, false) == 0 &&
+          AngelechyBotBrain.RemovalChoice(new[] { gift }, empty, true, true, 8000, true) == 0,
+        "19:17 keep Santa and both Raigekis for a real threat");
+    Check(AngelechyBotBrain.RemovalChoice(t2, empty, true, true, 8000, false) == Raigeki &&
+          AngelechyBotBrain.RemovalChoice(t2, empty, false, true, 8000, false) == SantaClaws &&
+          AngelechyBotBrain.SantaIndex(t2, t2, empty) == 1 &&
+          AngelechyBotBrain.SantaIndex(new[] { ariane }, t2, empty) == 0,
+        "19:43 alternate hand prefers wipe, otherwise tribute Lovely within legal choices");
+    var boss = Card(54701958, CardLocation.MonsterZone, 3, 0, 3800);
+    Check(AngelechyBotBrain.RemovalChoice(new[] { boss }, empty, true, true, 8000, false) == SantaClaws &&
+          AngelechyBotBrain.RemovalChoice(new[] { boss }, empty, true, false, 8000, false) == 0,
+        "avoid spending Raigeki into destruction protection");
+    var searcher = Card(arianna, CardLocation.MonsterZone, 3, 0, 1600, type: CardType.Monster | CardType.Effect);
+    Check(AngelechyBotBrain.ChaliceTarget(searcher, t2.Append(searcher), false) &&
+          !AngelechyBotBrain.ChaliceTarget(searcher, t2, false) &&
+          !AngelechyBotBrain.ChaliceTarget(default, t2, false) &&
+          !AngelechyBotBrain.ChaliceTarget(setBook, t2, false),
+        "19:43 alternate Chalice on T3 needs a confirmed enemy monster still present");
+    Check(AngelechyPlanner.SetValue(Build(gen, new[] { ForbiddenChalice }), ForbiddenChalice) >
+          AngelechyPlanner.HandValue(Build(gen, new[] { ForbiddenChalice }), ForbiddenChalice, new PlanContext()),
+        "19:43 T4 prepare drawn Chalice for their turn");
+    Check(AngelechyBotBrain.ChaliceGivesLethal(searcher, new BattleWindow(new[] { searcher }, empty, 2000)) &&
+          !AngelechyBotBrain.ChaliceGivesLethal(searcher, new BattleWindow(new[] { searcher }, empty, 2001)),
+        "Chalice must not turn a 1600 attack into lethal at 2000 LP");
+    var openT5 = new BattleWindow(new[] { lovelyOnField, ariannaOnField }, Array.Empty<DynamicCard>(), 8000);
+    var sparkOnly = AngelechyBotBrain.ChooseSurvivalResponse(openT5, new[] { sparkInHand, sparkInHand }, true, true, _ => true);
+    Check(openT5.Damage == 4500 && sparkOnly is { Index: 0, Target.ID: lovely, RemainingDamage: 1600 },
+        "turn 5 Spark protects the open field at 8000 LP, targeting Lovely before Ashtra's Domain appears");
+    Check(AngelechyBotBrain.ChooseSurvivalResponse(openT5, new[] { sparkInHand }, false, true, _ => true) == null,
+        "the same nonlethal pressure does not spend hand Spark while the engine is active");
+
+    var susanooOnField = Card(susanoo, CardLocation.MonsterZone, 2, controller: 0, attack: 3300, type: CardType.Synchro);
+    ariannaOnField.Attacked = true;
+    susanooOnField.Attacked = true; // Omega can mark an attack in progress as already spent.
+    var t5BeforeLastAttack = new BattleWindow(new[] { ariannaOnField, susanooOnField }, Array.Empty<DynamicCard>(),
+        3500, susanooOnField);
+    Check(AngelechyBotBrain.ChooseSurvivalResponse(t5BeforeLastAttack, new[] { sparkInHand }, true, true, _ => true)
+        is { Target.ID: susanoo, RemainingDamage: 0 }, "turn 5 Spark can still stop the final 3300-point direct attack");
+
+    ariannaOnField.Attacked = false;
+    susanooOnField.Attacked = false;
+    var skull = Card(SkullMeister, CardLocation.MonsterZone, defense: 400, position: CardPosition.FaceDownDefence);
+    var t7 = new BattleWindow(new[] { ariannaOnField, susanooOnField }, new[] { skull }, 200);
+    Check(t7.Lethal && AngelechyBotBrain.ChooseSurvivalResponse(t7, new[] { setSpark, setBook }, true, true, _ => true)
+        is { Index: 1, RemainingDamage: 0 }, "at 200 LP, the Book set on turn 6 covers both attackers");
+    Check(AngelechyBotBrain.ChooseSurvivalResponse(t7, new[] { bookInHand }, true, true, _ => true) == null,
+        "the opponent's turn cannot use Book from the hand");
+
+    var link = Card(1, CardLocation.MonsterZone, 0, controller: 0, attack: 2500, type: CardType.Link);
+    var linkOnly = new BattleWindow(new[] { link }, Array.Empty<DynamicCard>(), 2000);
+    Check(AngelechyBotBrain.ChooseSurvivalResponse(linkOnly, new[] { setBook, setSpark, sparkInHand }, true, false, _ => true)
+        is { Index: 1, Target.ID: 1, RemainingDamage: 0 }, "Book cannot turn a Link face-down, so a set Spark takes the attack");
+    Check(AngelechyBotBrain.ChooseSurvivalResponse(linkOnly, new[] { setSpark }, true, false, _ => false) == null,
+        "Spark does not pick a publicly untargetable attacker");
+}
+
+// Replay 26_12_29-19_31_06, turn 4. Daruma flipped both of these monsters on turn 2.
+{
+    DynamicCard SetMonster(int id, byte slot, int index) => new()
+    {
+        ID = id, BaseAttack = 3000, Defense = 2500,
+        Position = (byte)CardPosition.FaceDownDefence,
+        CurrentCoordinates = new CardCoordinate { Location = (byte)CardLocation.MonsterZone, Sequence = slot },
+        ActionIndex = new[] { -1, -1, index }
+    };
+    var bodies = new[] { SetMonster(Shatranga, 0, 0), SetMonster(Bastion, 2, 1) };
+    var enemies = new[]
+    {
+        new OppTarget { Monster = true, FaceUp = false, Column = 1, Value = 7 },
+        new OppTarget { Monster = true, FaceUp = false, Column = 4, Value = 3.5 },
+        new OppTarget { Monster = true, Column = 2, Value = 5, Atk = 1500, AttackPosition = false }
+    };
+    var visibleEnemies = enemies.Select(enemy => new DynamicCard
+    {
+        ID = enemy.FaceUp ? 73602965 : 0, Attack = enemy.Atk,
+        Position = (byte)(enemy.FaceUp ? CardPosition.FaceUpDefence : CardPosition.FaceDownDefence),
+        CurrentCoordinates = new CardCoordinate
+        {
+            Controller = 1, Location = (byte)CardLocation.MonsterZone, Sequence = (byte)(4 - enemy.Column)
+        }
+    }).ToArray();
+    var root = Build(gen, Array.Empty<int>(), placed: new[] { Bastion, Destrier }, opp: enemies,
+        mons: bodies.Select(card => new SimMonster
+        {
+            Id = card.ID, Seq = card.CurrentCoordinates.Sequence, FaceDown = true, Defense = card.Defense
+        }).ToArray());
+    var ctx = new PlanContext { CanAttackAfter = true, MyLp = 8000, OppLp = 5500 };
+    Check(root.AngelechyMonsterCards == 2 &&
+          AngelechyPlanner.Plan(root, ctx, step => step.Kind == StepKind.MonsterEffect).First == null,
+        "Daruma replay: neither face-down monster has an available effect or counts toward Verdict");
+
+    var header = new OmegaBotWrapper.States.BotStateHeader { CurrentTurn = 4, CurrentPhase = (int)DuelPhase.Main1 };
+    var data = new OmegaBotWrapper.States.IdleCmdData { ReposableCards = bodies, CanBattlePhase = true };
+    var positionPlanner = new PositionPlanner();
+    var trace = new List<string>();
+    var action = positionPlanner.Choose(header, data, bodies, visibleEnemies, 8000, 5500,
+        (_, _) => 0, (_, _) => false, trace.Add,
+        flipEffectGain: body => AngelechyPlanner.FlipEffectGain(root, ctx, body.CurrentCoordinates.Sequence, body.Attack));
+    Check(action is { Action: MainAction.Repos, Index: 0 } && trace.Any(s => s.Contains("useful monster effect")) &&
+          root.Mons.All(monster => monster.FaceDown),
+        "Daruma replay: Flip Summon Shatranga in Main Phase 1 for removal, then re-read the actual board");
+
+    var materialRoot = Build(gen, Array.Empty<int>(), mons: new[]
+    {
+        new SimMonster { Id = Enlisted }, new SimMonster { Id = Bastion, FaceDown = true, Defense = 2500 }
+    });
+    Check(AngelechyPlanner.Plan(materialRoot, ctx, step => step.Kind == StepKind.Synchro).First == null,
+        "face-down Bastion cannot be planned as Synchro material");
+    materialRoot.Mons.Single(monster => monster.Id == Bastion).FaceDown = false;
+    Check(AngelechyPlanner.Plan(materialRoot, ctx, step => step.Kind == StepKind.Synchro).First?.Kind == StepKind.Synchro,
+        "Bastion can become Synchro material once flipped");
+    root.Opp.Clear();
+    Check(AngelechyPlanner.FlipEffectGain(root, ctx, 0, 3000) == 0,
+        "no early flip for removal without a valid target");
+
+    positionPlanner.Reset();
+    root.Opp = enemies.ToList();
+    data.ReposableCards = Array.Empty<DynamicCard>();
+    Check(positionPlanner.Choose(header, data, bodies, Array.Empty<DynamicCard>(), 8000, 5500,
+        (_, _) => 0, (_, _) => false, _ => { },
+        flipEffectGain: body => AngelechyPlanner.FlipEffectGain(root, ctx, body.CurrentCoordinates.Sequence, body.Attack)) == null,
+        "no flip without permission from Omega");
 }
 
 Console.WriteLine(failures == 0 ? "\nAll scenario checks passed." : $"\n{failures} scenario check(s) FAILED.");

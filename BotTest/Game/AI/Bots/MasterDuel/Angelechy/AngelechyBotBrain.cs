@@ -49,6 +49,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private Dictionary<string, int> _lastOppFieldSlots = new();
         private bool _lockLightEarthWind;   // Dominus Impulse activated from hand
         private bool _lockDarkWaterFire;    // Dominus Purge activated from hand
+        private bool _sparkFromHand;
         private readonly Dictionary<string, int> _negatedStarters = new();
 
         /// <summary>
@@ -67,6 +68,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private readonly List<int> _graveAtTurnStart = new();
         private readonly List<int> _setThisTurn = new();
         private bool _searchLocked;
+        private readonly BanishAttempts _banishes = new();
+        private int[]? _beforeReplacement;
+        private AngelechySearchPressure _pressure = new();
         private bool _potUsed;
         private int _responsesThisTurn;
         private readonly HashSet<string> _answeredActivations = new();
@@ -75,6 +79,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private readonly InterruptionTracker _tracker = new(OppName, id => IsAngelechy(id), OpponentKnowledge.SearchLocks);
         private string? _lastStepLabel;
         private bool _setPhaseLogged;
+        private int _lastStalledMainPhase = -1;
 
         // ---- Current intent: the choices of the step being resolved ----
         private sealed class Intent
@@ -273,6 +278,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 _turn = header.CurrentTurn;
                 _idleActions = 0;
                 _used.Clear();
+                _veiled.Clear();
                 _attempts.Clear();
                 _setThisTurn.Clear();
                 _searchLocked = false;
@@ -289,6 +295,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 _negatedOwnMonsters.Clear();
             }
 
+            _veiled.RemoveWhere(key => !view.OppMonsters.Any(c => c.IsFaceup() && VeilerKey(c) == key));
             TrackNegatedMonsters(view, header);
 
             ObserveOpponent(view, header, newTurn, typeof(TState) == typeof(IdleCmdData));
@@ -307,10 +314,13 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             _lastOppFieldSlots = new Dictionary<string, int>();
             _lockLightEarthWind = false;
             _lockDarkWaterFire = false;
+            _sparkFromHand = false;
+            _lastStalledMainPhase = -1;
             _negatedStarters.Clear();
             _negatedOwnMonsters.Clear();
             _positions.Reset();
             _tracker.Reset();
+            _pressure = new();
             _opponentModel.Reset();
             _turn = -1;
             _log.StartDuel($"{reason}; list {_variant.Name}, {_variant.Format}");
@@ -367,6 +377,17 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 MyHand = view.Hand.Select(card => card.ID).ToList(),
                 AfterStep = _lastStepLabel
             });
+            int resisted = _banishes.Observe(view.OppField, atIdle, events.Count > 0, newTurn);
+            if (resisted > 0)
+                Log(header, "REMOVAL", $"{OppName(resisted)} remained after banishment attempt. Avoid repeating against this target.");
+            if (newTurn) _beforeReplacement = null;
+            if (atIdle && _beforeReplacement != null)
+            {
+                bool gained = view.Hand.GroupBy(c => c.ID).Any(g => g.Count() > _beforeReplacement.Count(id => id == g.Key));
+                Log(header, "SEARCH", gained ? "Likely replacement draw without a search selection. Replanning with actual hand." :
+                    "No identifiable gain from possible replacement. Replanning without inferring a lock.");
+                _beforeReplacement = null;
+            }
             foreach (var e in events)
             {
                 bool known = e.CardId > 0 && OpponentKnowledge.TryGet(e.CardId, out _);
@@ -382,6 +403,15 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             _opponentModel.Observe(_matchup, view.OppHandCount,
                 view.OppSpells.Count(card => card.IsFacedown() && card.CurrentCoordinates.Sequence < 5),
                 view.OppPublic.Select(card => card.Alias != 0 ? card.Alias : card.ID), events);
+            if (atIdle || IsOpponentTurn(header) && header.CurrentTurn > 1)
+            {
+                double previous = _pressure.AddPenalty;
+                _pressure.Observe(header.CurrentTurn, atIdle, view.OppHandCount, view.OppGrave.Concat(view.OppBanished).ToArray());
+                if (_pressure.AddPenalty > previous)
+                    Log(header, "SEARCH", "Squeeze likely rewards non-draw adds. Searches remain legal, pricing one opposing draw per add.");
+            }
+            if (_tracker.FrustratedSearch is { } missed)
+                Log(header, "SEARCH", $"No addition observed after {missed}. Replanning with searches available.");
             if (_tracker.SearchLocked && !_searchLocked)
             {
                 _searchLocked = true;
@@ -489,6 +519,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 Field = view.FieldSpell.ID is Problem or EndgameProblem && view.FieldSpell.IsFaceup() ? view.FieldSpell.ID : 0,
                 Used = new HashSet<string>(_used),
                 SearchLocked = _searchLocked,
+                BanishInstead = _tracker.Shifter.Active(_turn),
                 NoDraw = _potUsed
             };
 
@@ -512,7 +543,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 sim.Mons.Add(new SimMonster
                 {
                     Id = monster.ID, Defense = monster.IsAttack() ? null : monster.Defense, LiveAttack = monster.Attack,
-                    Negated = negated,
+                    Negated = negated, FaceDown = monster.IsFacedown(),
                     // Seneschal's gifts are the negated Fairy Synchros; a monster negated by Impermanence is not one.
                     Temp = monster.IsDisabled() && IsFairySynchro(monster.ID) && !_negatedOwnMonsters.ContainsKey(Slot(monster)),
                     Emz = monster.CurrentCoordinates.Sequence >= 5,
@@ -534,7 +565,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             var seneschal = view.OppMonsters.FirstOrDefault(card => card.IsFaceup() && card.IsCode(Seneschal));
             sim.SenOnOpp = seneschal.ID > 0;
             sim.SenColumn = sim.SenOnOpp ? Column(false, seneschal.CurrentCoordinates.Sequence) : -1;
-            sim.OppFreeMmz = Math.Max(0, 5 - view.OppMonsters.Count(card => card.CurrentCoordinates.Sequence < 5));
+            sim.SenInEmz = sim.SenOnOpp && seneschal.CurrentCoordinates.Sequence >= 5;
             sim.OppFreeZones = Enumerable.Range(0, 5).Where(seq => !view.OppMonsters.Any(card => card.CurrentCoordinates.Sequence == seq)).ToList();
             foreach (var card in view.OppField)
             {
@@ -549,7 +580,12 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     Id = card.ID, Def = card.Defense, AttackPosition = card.IsAttack(),
                     Disabled = card.IsDisabled(), Material = card.Overlays?.Length > 0,
                     Atk = monster && card.IsFaceup() ? card.Attack : 0,
+                    Unaffected = AngelechyInteraction.Unaffected(card),
+                    ReplacesSearch = AngelechyInteraction.ReplacesSearch(card),
+                    AvoidBanish = _banishes.Avoid(card),
                     Monster = monster,
+                    Emz = monster && card.CurrentCoordinates.Sequence >= 5,
+                    SetSpellTrap = !monster && card.IsFacedown() && card.CurrentCoordinates.Sequence < 5,
                     Column = monster || card.CurrentCoordinates.Sequence < 5 ? Column(false, card.CurrentCoordinates.Sequence) : -1,
                     FaceUp = card.IsFaceup(),
                     Exo = monster && card.IsFaceup() && !card.IsDisabled() && OpponentKnowledge.ExosisterMainMonsters.Contains(card.ID)
@@ -577,6 +613,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 CanAttackAfter = !opponentTurn && header.CurrentTurn > 1 && phase == DuelPhase.Main1,
                 MyLp = view.MyLp, OppLp = view.OppLp,
                 // Genesys: the transformation is simulated inside the planner (Sim.LeaveGrave) instead of a flat penalty.
+                OppHandCount = view.OppHandCount,
+                AddPenalty = opponentTurn ? 0 : _pressure.AddPenalty,
                 ExosisterGyPenalty = _variant.DynamicExosisterModel ? 0 : ExosisterGyPenalty(view, header),
                 SearchLocked = _searchLocked,
                 NoDraw = _potUsed
@@ -593,7 +631,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (live == 0)
                 return 0;
             bool endgameBanish = view.FieldSpell.ID == EndgameProblem && view.PlacedPieces.Count() >= 4 && !_used.Contains("EG4");
-            bool mourner = view.InHand(GhostMourner) && !_lockLightEarthWind;
+            bool mourner = view.InHand(GhostMourner) && !_lockLightEarthWind && !_sparkFromHand;
             bool hyperion = view.MyMonsters.Any(card => card.IsFaceup() && card.IsCode(Hyperion) && !card.IsDisabled()) && view.MyGrave.Any(card => IsFairySynchro(card.ID));
             bool canAnswer = endgameBanish || mourner || hyperion;
             if (_variant.DynamicExosisterModel)
@@ -611,7 +649,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             var answers = new List<string>();
             if (view.InHand(GhostOgre) && !_lockLightEarthWind) answers.Add("Ghost Ogre destroys it when its effect activates");
             if (view.MySets.Any(card => card.IsCode(Verdict) && !_setThisTurn.Contains(Verdict)) && !_used.Contains("VER1")) answers.Add("the set Verdict negates it");
-            if (view.MyExtra.Contains(DoomedDragon) && view.PlacedPieces.Count() >= 2 && !_used.Contains("LDLOCK") && !_lockDarkWaterFire) answers.Add("Doomed Dragon places it in their S/T Zone");
+            if (view.MyExtra.Contains(DoomedDragon) && view.PlacedPieces.Count() >= 2 && !_used.Contains("LDLOCK") &&
+                !_lockDarkWaterFire && !_sparkFromHand) answers.Add("Doomed Dragon places it in their S/T Zone");
             foreach (var monster in view.MyMonsters.Where(card => card.IsFaceup() && !card.IsDisabled() && card.IsCode(Shatranga, Destrier)))
                 if (!_used.Contains("EFF_" + monster.ID) && !_lockLightEarthWind) answers.Add($"{Name(monster.ID)} banishes it");
             if (view.MyMonsters.Any(card => card.IsFaceup() && card.IsCode(Hyperion) && !card.IsDisabled()) && view.MyGrave.Any(card => IsFairySynchro(card.ID))) answers.Add("Hyperion banishes it");
@@ -641,7 +680,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         {
             sim = BuildSim(view);
             ctx = BuildContext(view, header, opponentTurn);
-            if (_lockLightEarthWind || _lockDarkWaterFire)
+            if (_lockLightEarthWind || _lockDarkWaterFire || _sparkFromHand)
                 ApplyAttributeLocks(sim);
             return AngelechyPlanner.Plan(sim, ctx, filter);
         }
@@ -660,7 +699,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (!_variant.RobustPlanning || ctx.OpponentTurn || plan.First == null)
                 return null;
             var chances = _opponentModel.Chances();
-            if (_opponentModel.ChanceAny() < 0.05 || chances.Count == 0)
+            if (root.OppSetCount == 0 && (_opponentModel.ChanceAny() < 0.05 || chances.Count == 0))
                 return null;
 
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -668,7 +707,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (candidates.Count == 0)
                 return null;
             var adapter = new AngelechyRobustAdapter(ctx, RobustReplanBudget);
-            var ranked = RobustLineSelector.Rank(adapter, candidates, chances);
+            var ranked = adapter.Rank(candidates, chances);
             watch.Stop();
 
             var best = ranked[0];
@@ -686,6 +725,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                 foreach (int id in new[] { Enlisted, Shatranga, Castellan, Bastion, Destrier, Hyperion, Legatia })
                     sim.Used.Add("EFF_" + id);
                 sim.Used.Add("ENL_T");
+            }
+            if (_lockLightEarthWind || _sparkFromHand)
+            {
                 // Checkker / Planet Pathfinder are EARTH.
                 sim.Used.Add("CHK1");
                 sim.Used.Add("CHK2");
@@ -695,6 +737,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             {
                 sim.Used.Add("SEN_T");
                 sim.Used.Add("EFF_" + Seneschal);
+            }
+            if (_lockDarkWaterFire || _sparkFromHand)
+            {
                 sim.Used.Add("EFF_" + CrystronPhoenix); // WATER
                 sim.Used.Add("EFF_" + DoomedDragon);    // FIRE
             }
@@ -753,8 +798,7 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private double RemovalValue(DynamicCard card, View view)
         {
             var shown = Mask(card);
-            if (shown.ID > 0 && OpponentKnowledge.LunalightIndestructibleByEffects.Contains(shown.ID) && shown.IsCode(54701958))
-                return 0.2; // Liger Dancer: unaffected by non-Lunalight effects
+            if (AngelechyInteraction.Unaffected(shown)) return 0;
             if (shown.ID > 0 && OpponentKnowledge.Untargetable(shown.ID, OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells)))
                 return 0.2; // Lady Labrynth while they control a Set card: cannot be targeted or destroyed
             double value = ThreatOf(shown, view);

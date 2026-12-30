@@ -167,6 +167,8 @@ Na Battle Phase adversária, os cinco bots estimam o dano dos ataques restantes 
 
 No registro de decisões, `[DEFEND]` indica uma resposta para reduzir o dano e `[EVADE]` indica que o bot tentou retirar um alvo do campo. Cada entrada `[DECLINED]` corresponde a uma opção recusada em uma consulta do Omega. A mesma carta pode aparecer várias vezes no mesmo turno.
 
+Angelechy e Angelechy Genesys usam `[RISK]` para comparar o dano dos monstros visíveis com um cenário que inclui até dois atacantes adicionais de 1.800 ATK, conforme as zonas disponíveis e o tamanho da mão adversária. A estimativa ajuda a decidir se vale baixar um defensor. `[SEARCH]` indica quando uma busca pode dar uma compra ao adversário ou virar uma compra. `[REMOVAL]` registra uma tentativa de banimento frustrada para que outro monstro possa escolher um alvo diferente.
+
 Os testes incluem situações reconstruídas de duelos locais. Eles verificam decisões específicas e não exigem o Omega aberto.
 
 ```sh

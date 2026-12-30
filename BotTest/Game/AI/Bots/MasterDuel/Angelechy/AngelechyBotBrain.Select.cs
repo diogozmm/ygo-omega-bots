@@ -19,7 +19,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             var state = context.StateData;
             var cards = state.SelectableCards ?? Array.Empty<DynamicCard>();
             if ((DHint)state.SelectionHint == DHint.ATOHAND)
+            {
+                _beforeReplacement = null;
                 _tracker.NoteAddToHandPrompt();
+            }
 
             var picked = (DHint)state.SelectionHint is DHint.SPSUMMON or DHint.TOFIELD ? null : OppositionPair(cards, Math.Max(1, state.Minimum), view);
             picked ??= SelectCards(cards, state.Minimum, state.Maximum, (DHint)state.SelectionHint, view, header);
@@ -87,8 +90,34 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
             if (cards.Length == 0 || minimum > cards.Length)
                 return null;
 
-            int pinned = _tracker.TargetIndex(_respondingWith, cards, hint, minimum);
+            if (SantaTribute(cards, minimum, view) is { } tribute) return tribute;
+            if (_respondingWith == EffectVeiler && minimum <= 1 && cards.All(c => !IsMine(c) && At(c, CardLocation.MonsterZone)))
+            {
+                int target = _tracker.TargetIndex(EffectVeiler, cards, DHint.TARGET, minimum);
+                bool hasSet = OpponentKnowledge.HasASet(view.OppMonsters, view.OppSpells);
+                if (target < 0 || !VeilerLegal(cards[target], hasSet))
+                    target = Enumerable.Range(0, cards.Length).Where(i => VeilerLegal(cards[i], hasSet) && !_veiled.Contains(VeilerKey(cards[i])))
+                        .OrderByDescending(i => ThreatOf(cards[i], view)).FirstOrDefault(-1);
+                _respondingWith = 0;
+                if (target >= 0)
+                {
+                    _veiled.Add(VeilerKey(cards[target]));
+                    return new byte[] { (byte)target };
+                }
+            }
+            int pinned = _tracker.TargetIndex(_respondingWith, cards, _respondingWith == ForbiddenChalice ? DHint.TARGET : hint, minimum);
             if (pinned >= 0) return new byte[] { (byte)pinned };
+            if (_respondingWith == DominusSpark && minimum <= 1 &&
+                hint is DHint.TARGET or DHint.REMOVE or DHint.FACEUP or DHint.SELECT &&
+                cards.All(card => !IsMine(card) && At(card, CardLocation.MonsterZone)))
+            {
+                // Omega can replace the original target before prompting. Re-evaluate only the legal targets.
+                var battle = new Planning.BattleWindow(view.OppMonsters, view.MyMonsters, view.MyLp, view.Attacker, view.Defender);
+                var target = battle.BestRemoval(card => cards.Any(candidate => Planning.BattleWindow.Same(card, candidate)));
+                int index = Array.FindIndex(cards, card => Planning.BattleWindow.Same(card, target));
+                if (index >= 0) return new byte[] { (byte)index };
+                return new byte[] { (byte)Array.IndexOf(cards, cards.MaxBy(card => TargetValue(card, view))) };
+            }
             int need = Math.Max(1, minimum);
             bool allMine = cards.All(IsMine);
             bool allOpp = cards.All(card => !IsMine(card));
@@ -142,7 +171,10 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
                     score = card => QueueScore(_intent.Sends, card) + DeckSendValue(card.ID, sim);
                     break;
                 case DHint.TOGRAVE:
-                    score = card => QueueScore(_intent.CostSends, card) - KeepValue(card, view, sim);
+                    // The same name can be in the S/T zone and on a temporary body.
+                    score = card => At(card, CardLocation.MonsterZone) &&
+                        (card.IsCode(Seneschal) || sim.Mons.Any(m => m.Temp && m.Seq == card.CurrentCoordinates.Sequence && m.Id == card.ID))
+                        ? -1000 : QueueScore(_intent.CostSends, card) - KeepValue(card, view, sim);
                     break;
                 case DHint.TODECK when allOwnSpellZone:
                     score = card => (card.IsCode(_intent.Return) ? 100 : 0) + ReturnPreference(card.ID);
@@ -192,6 +224,9 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
 
             var ordered = cards.Select((card, index) => new { Index = index, Score = score(card) +
                 (IsMine(card) ? Planning.ChainResolution.CostRelief(_tracker.Activator, card, hint, minimum) : 0) }).OrderByDescending(x => x.Score).Take(take).ToList();
+            if (_intent.Kind == StepKind.MonsterEffect && hint == DHint.REMOVE && ordered.Count == 1 &&
+                !IsMine(cards[ordered[0].Index]) && _respondingWith == 0)
+                _banishes.Aim(cards[ordered[0].Index]);
             foreach (var x in ordered)
                 ConsumeIntent(cards[x.Index], hint);
             return ordered.Select(x => (byte)x.Index).ToList();
@@ -362,6 +397,8 @@ namespace BotTest.Game.AI.Bots.MasterDuel.Angelechy
         private double TargetValue(DynamicCard card, View view)
         {
             var shown = Mask(card);
+            if (AngelechyInteraction.Unaffected(shown) || _intent.Kind == StepKind.MonsterEffect && _banishes.Avoid(shown))
+                return -100;
             // Sky Striker: the Seneschal we gave them is a floodgate in their Main Monster Zone.
             if (shown.IsCode(Seneschal))
                 return _matchup == Matchup.SkyStriker ? -5 : 1.5;
